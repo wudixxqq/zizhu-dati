@@ -78,13 +78,17 @@ object FlowPolicy {
     private val leadingNumber = Regex("^\\s*(\\d{1,3})\\s*[.、．]")
 
     fun pageTurned(oldStem: String, newStem: String): Boolean {
-        val a = com.local.quizassist.core.TextNormalizer.normalize(oldStem)
-        val b = com.local.quizassist.core.TextNormalizer.normalize(newStem)
-        if (b.isBlank()) return false
-        if (a == b) return false
+        if (newStem.isBlank()) return false
+        // 题号证据**必须前置**（真机 q33→q34）：normalize 会剥掉「数字+分隔符」题号，
+        // 同模板族相邻两题剥号后正文逐字相同——若先走 a==b 早退，题号检查永远执行不到，
+        // 已翻页被 15 次轮询持续误判「未变化」。
         val na = leadingNumber.find(oldStem)?.groupValues?.get(1)?.toIntOrNull()
         val nb = leadingNumber.find(newStem)?.groupValues?.get(1)?.toIntOrNull()
         if (na != null && nb != null) return na != nb
+
+        val a = com.local.quizassist.core.TextNormalizer.normalize(oldStem)
+        val b = com.local.quizassist.core.TextNormalizer.normalize(newStem)
+        if (b.isBlank() || a == b) return false
         return com.local.quizassist.core.Similarity.lcsRatio(a, b) < SAME_PAGE_SIMILARITY
     }
 
