@@ -23,6 +23,10 @@ class OcrRecognizer(
     override suspend fun recognizeLines(bitmap: Bitmap): List<OcrScreenParser.OcrLine> =
         engine.recognizeLines(bitmap)
 
+    override suspend fun recognizeOptionsRegion(
+        bitmap: Bitmap, yTop: Int, yBottom: Int
+    ): List<OcrScreenParser.OcrLine> = engine.recognizeOptionsRegion(bitmap, yTop, yBottom)
+
     override suspend fun recognizeSnapshot(bitmap: Bitmap): ScreenSnapshot? =
         engine.recognizeSnapshot(bitmap)
 

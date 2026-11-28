@@ -87,6 +87,9 @@ class MatchDecider(private val matcher: QuestionMatcher) {
             answerTexts = question.answerTexts,
             screenOptions = snapshot.optionTexts
         )
+        if (screenMatch.uniquelyAssigned) {
+            RunLog.i("唯一性分配：多答案争用同一选项已按全局分数消解，点击目标=${screenMatch.optionIndices}")
+        }
 
         // 集合补全推断：屏幕某个选项的**正文整段没被 OCR 读出来**（只剩字母，如「B.技术」只识别出「B.」），
         // 此时文字匹配必然缺一项。若答案数与屏幕选项数一致、且只有一条答案没匹配上、

@@ -125,7 +125,38 @@ class CaptureCoordinator(
                 if (filtered.size < ocrLines.size) {
                     RunLog.i("已剔除悬浮窗区域识别行 ${ocrLines.size - filtered.size} 条")
                 }
-                OcrScreenParser.parse(filtered)
+                var snap = OcrScreenParser.parse(filtered)
+
+                // P0（docs/stall-loop-investigation.md）：题干正常但选项为 0——
+                // 超短选项（「一」「二」）/灰色低对比选项被主档 DB 漏检 →
+                // 裁剪「题干底边 ~ 导航行顶边」放大 2 倍 + 降阈值档二次识别
+                val cur = snap
+                if (cur != null && cur.options.isEmpty() &&
+                    cur.stem.isNotBlank() && !cur.isSubmitScreen
+                ) {
+                    val navTop = filtered
+                        .filter { it.text.contains("试卷") || it.text.contains("上一") || it.text.contains("下一") }
+                        .minOfOrNull { it.center.y }
+                    val stemBottom = filtered
+                        .filter {
+                            it.center.y < (navTop ?: bitmap.height) &&
+                                it.text.length >= 4 && cur.stem.contains(it.text.take(4))
+                        }
+                        .maxOfOrNull { it.center.y }
+                    val yTop = (stemBottom ?: bitmap.height / 3) + 30
+                    val yBottom = (navTop ?: bitmap.height) - 30
+                    if (yBottom - yTop >= 100) {
+                        val extra = PanelMask.filterOut(
+                            ocr.recognizeOptionsRegion(bitmap, yTop, yBottom), PanelMask.activeBounds
+                        )
+                        val retry = OcrScreenParser.parse(filtered + extra)
+                        if (retry != null && retry.options.isNotEmpty()) {
+                            RunLog.i("选项区放大二次识别恢复 ${retry.options.size} 个选项（区域 y $yTop-$yBottom）")
+                            snap = retry
+                        }
+                    }
+                }
+                snap
             }
         } catch (t: Throwable) {
             RunLog.e("OCR 识别异常/超时", t)

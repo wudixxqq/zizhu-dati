@@ -22,7 +22,9 @@ data class ScreenMatchResult(
     /** 没有在屏幕上找到对应选项的答案文字 */
     val unmatchedAnswers: List<String>,
     /** 多个答案文字命中了同一个屏幕选项（答案互相为子串等歧义） */
-    val conflict: Boolean
+    val conflict: Boolean,
+    /** conflict 经一对一贪心分配后消解为完整唯一分配（供上层日志区分路径） */
+    val uniquelyAssigned: Boolean = false
 ) {
     val isComplete: Boolean get() = unmatchedAnswers.isEmpty() && !conflict
     val optionIndices: List<Int> get() = matches.map { it.optionIndex }.distinct().sorted()
@@ -68,12 +70,7 @@ object ScreenOptionMatcher {
                 for (t in targets) {
                     val tn = TextNormalizer.normalizeOption(t)
                     if (tn.isEmpty()) continue
-                    val score = when {
-                        on == tn -> EQUAL
-                        on.contains(tn) || tn.contains(on) ->
-                            CONTAIN_BASE + 0.1 * minOf(on.length, tn.length) / maxOf(on.length, tn.length)
-                        else -> Similarity.lcsRatio(on, tn)
-                    }
+                    val score = pairScore(on, tn)
                     if (score > bestScore) {
                         bestScore = score
                         bestIdx = i
@@ -127,7 +124,87 @@ object ScreenOptionMatcher {
         }
 
         val conflict = matches.groupBy { it.optionIndex }.any { it.value.size > 1 }
-        return ScreenMatchResult(matches, stillUnmatched, conflict)
+        if (!conflict) return ScreenMatchResult(matches, stillUnmatched, false)
+
+        // 唯一性校验（P1 纵深，docs/option-conflict-investigation.md）：
+        // 上面主循环每个答案独立取 argmax，无一对一约束——答案文字含共同特征字段
+        // （如两条答案都含「缺失或失效」）时，多条答案会同时抢占同一屏幕选项。
+        // 贪心一对一重分配：答案×选项全矩阵按分数全局降序占位，每选项至多归一个答案；
+        // 未卷入碰撞的答案保持原位（不惊扰已正确的匹配）。
+        // 能完整分配 → 歧义消解（点击集合唯一确定）；
+        // 不能（如题库重复数据、备选选项分数不足）→ 保持 conflict，PAUSE 保守原则不变。
+        val resolved = uniqueAssign(type, answerTexts, normOptions, matches, threshold)
+        return if (resolved != null) {
+            ScreenMatchResult(resolved, emptyList(), conflict = false, uniquelyAssigned = true)
+        } else {
+            ScreenMatchResult(matches, stillUnmatched, conflict = true)
+        }
+    }
+
+    /** 单对（归一化选项, 归一化答案）主打分：相等=1.0；包含=0.90+0.1×长度比；其余 LCS 比 */
+    private fun pairScore(on: String, tn: String): Double = when {
+        on == tn -> EQUAL
+        on.contains(tn) || tn.contains(on) ->
+            CONTAIN_BASE + 0.1 * minOf(on.length, tn.length) / maxOf(on.length, tn.length)
+        else -> Similarity.lcsRatio(on, tn)
+    }
+
+    /**
+     * 贪心一对一分配：把「多答案抢占同一选项」的碰撞消解为每答案一个唯一选项。
+     *
+     * 规则：
+     * 1. 原匹配未落在碰撞选项上的答案**保持不动**（保留模糊兜底等既有结果）；
+     * 2. 碰撞组答案与原本未匹配的答案一起释放，参与重分配；
+     * 3. 重分配只用主打分档（≥threshold），模糊档分数过低不足以支撑占位——
+     *    有未匹配答案时必然分配不完整 → 返回 null，行为与修复前一致（PAUSE）；
+     * 4. 等分并列按答案序、选项序确定性排序；由于点击集合是 distinct 下标集，
+     *    并列互换不改变最终点击结果。
+     *
+     * @return 完整分配后的全部匹配（每答案恰一个选项、每选项至多一答案）；无法完整分配返回 null
+     */
+    private fun uniqueAssign(
+        type: QuestionType,
+        answerTexts: List<String>,
+        normOptions: List<String>,
+        matches: List<ScreenOptionMatch>,
+        threshold: Double
+    ): List<ScreenOptionMatch>? {
+        val collided = matches.groupBy { it.optionIndex }
+            .filter { it.value.size > 1 }
+            .keys
+        val matchedByAnswer = matches.associateBy { it.answerText }
+        val result = arrayOfNulls<ScreenOptionMatch>(answerTexts.size)
+        val free = mutableListOf<Int>()
+        for ((ai, ans) in answerTexts.withIndex()) {
+            val m = matchedByAnswer[ans]
+            if (m != null && m.optionIndex !in collided) result[ai] = m else free += ai
+        }
+        val used = result.mapNotNull { it?.optionIndex }.toHashSet()
+
+        data class Edge(val ai: Int, val oi: Int, val score: Double)
+        val edges = ArrayList<Edge>()
+        for (ai in free) {
+            val targets =
+                if (type == QuestionType.JUDGE) judgeAliases(answerTexts[ai]) else listOf(answerTexts[ai])
+            for ((oi, on) in normOptions.withIndex()) {
+                if (oi in used || on.isEmpty()) continue
+                var best = 0.0
+                for (t in targets) {
+                    val tn = TextNormalizer.normalizeOption(t)
+                    if (tn.isEmpty()) continue
+                    val s = pairScore(on, tn)
+                    if (s > best) best = s
+                }
+                if (best >= threshold) edges += Edge(ai, oi, best)
+            }
+        }
+        edges.sortWith(compareByDescending<Edge> { it.score }.thenBy { it.ai }.thenBy { it.oi })
+        for (e in edges) {
+            if (result[e.ai] != null || e.oi in used) continue
+            result[e.ai] = ScreenOptionMatch(answerTexts[e.ai], e.oi, e.score)
+            used += e.oi
+        }
+        return result.toList().takeIf { it.none { m -> m == null } }?.map { it!! }
     }
 
     /** 判断题答案「对/错」扩展成屏幕可能显示的同义说法 */

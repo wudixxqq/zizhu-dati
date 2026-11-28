@@ -538,6 +538,35 @@ object PpOcrCore {
         return ctcDecode(data, t, c, dict)
     }
 
+    // ---------------- ROI 二次识别（P0：超短/低对比选项召回） ----------------
+
+    /**
+     * 裁剪 [yTop, yBottom) 横带并最近邻放大 2 倍（像素复制）。
+     * 超短选项（「一」「二」）缩放后笔画不足 1px 导致 DB 漏检——
+     * 局部放大让笔画翻倍、概率回升，配合降阈值档恢复召回（docs/stall-loop-investigation.md）。
+     * @return (放大后像素, 新宽, 新高)，区域过小返回 null
+     */
+    fun cropUpscale2x(argb: IntArray, imgW: Int, imgH: Int, yTop: Int, yBottom: Int): Triple<IntArray, Int, Int>? {
+        val y0 = yTop.coerceIn(0, imgH - 1)
+        val y1 = yBottom.coerceIn(y0 + 1, imgH)
+        val rh = y1 - y0
+        if (rh < 40) return null
+        val ow = imgW * 2
+        val out = IntArray(ow * rh * 2)
+        for (y in 0 until rh) {
+            val srcRow = (y0 + y) * imgW
+            val r0 = (y * 2) * ow
+            val r1 = r0 + ow
+            for (x in 0 until imgW) {
+                val p = argb[srcRow + x]
+                val x2 = x * 2
+                out[r0 + x2] = p; out[r0 + x2 + 1] = p
+                out[r1 + x2] = p; out[r1 + x2 + 1] = p
+            }
+        }
+        return Triple(out, ow, rh * 2)
+    }
+
     // ---------------- 全链路 ----------------
 
     /** ARGB_8888 像素 → 识别结果（自上而下）。det/rec 会话与字典由调用方持有复用。 */

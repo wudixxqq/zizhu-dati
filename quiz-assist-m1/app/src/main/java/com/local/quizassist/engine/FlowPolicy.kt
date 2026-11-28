@@ -69,12 +69,22 @@ object FlowPolicy {
      * 注意：不能只比「不相等」——真机实测同一页两帧 OCR 会有几处字差异
      * （「无关人/无美人」「区内/区內」），会把没翻页误判成已翻页；
      * 相似度 ≥0.90 视为同一页（保守方向：宁可暂停，不可连跳两题）。
+     *
+     * **题号证据优先**（真机 q73→q74 修复）：相邻题共用句式
+     * （「以下哪些关于XX的条款，属于《…判定标准》中规定的…」）时相似度 ≈0.96，
+     * 纯相似度会把已翻页误判成「未变化」→ 轮询 15 次全否 → 超时暂停。
+     * 两帧题干都带开头题号且不同 → 已翻页；相同 → 同一页；无题号才退回相似度。
      */
+    private val leadingNumber = Regex("^\\s*(\\d{1,3})\\s*[.、．]")
+
     fun pageTurned(oldStem: String, newStem: String): Boolean {
         val a = com.local.quizassist.core.TextNormalizer.normalize(oldStem)
         val b = com.local.quizassist.core.TextNormalizer.normalize(newStem)
         if (b.isBlank()) return false
         if (a == b) return false
+        val na = leadingNumber.find(oldStem)?.groupValues?.get(1)?.toIntOrNull()
+        val nb = leadingNumber.find(newStem)?.groupValues?.get(1)?.toIntOrNull()
+        if (na != null && nb != null) return na != nb
         return com.local.quizassist.core.Similarity.lcsRatio(a, b) < SAME_PAGE_SIMILARITY
     }
 
@@ -117,5 +127,63 @@ object FlowPolicy {
         fun current(): Int = count
 
         fun reset() { count = 0 }
+    }
+
+    /** 「题干正常但无选项」连续轮数上限：超过 → 自动暂停（旧逻辑静默空转的根因） */
+    const val NO_QUESTION_STALL_LIMIT = 8
+
+    /**
+     * 同行重复框判定容差（px）：同一物理选项行的标签框与正文框中心 y 差实测 ≤45，
+     * 真实相邻行间距 ≈100，q90 导航幻影距离 ≥250 → 55 既覆盖重复框又不掩盖真错位。
+     */
+    const val SAME_ROW_DY_PX = 55
+
+    /**
+     * 非目标「点击错位证据」过滤（真机 q31 2026-11-28 12:32）：
+     * OCR/ROI 把同一物理选项行读成两个框——标签框（◯B 粘连误读「RB」）与正文框（「二」）——
+     * 被登记为两个选项；点击正文框正确点亮该行后，标签框的扫描带读到**同一个蓝色选中圆点**，
+     * 旧实现直接判「非目标选项被选中(idx=0)」→ 误报暂停。
+     *
+     * 规则：非目标中心与任一目标中心**行距 ≤ [SAME_ROW_DY_PX]** 视为同一物理行的重复框，
+     * 不构成错位证据；坐标缺失（节点路径）无法证明同行 → 保守保留证据。
+     * 真·MIUI 错位（点 B 亮了 A）发生在不同行（dy≈100），不会被豁免。
+     */
+    fun wrongSelectionEvidence(
+        states: List<SelectionDetector.State>,
+        targets: List<Int>,
+        centers: List<com.local.quizassist.engine.model.Point?>
+    ): List<Int> {
+        val targetRows = targets.mapNotNull { centers.getOrNull(it) }
+        return states.withIndex().filter { (i, s) ->
+            if (i in targets || s != SelectionDetector.State.SELECTED) return@filter false
+            val c = centers.getOrNull(i) ?: return@filter true
+            targetRows.none { kotlin.math.abs(it.y - c.y) <= SAME_ROW_DY_PX }
+        }.map { it.index }
+    }
+
+    /**
+     * 「无选项」停滞探测器（真机 2026-11-28 q28：小程序页面只渲染出题干、
+     * 选项区空白，旧 `NoQuestion` 分支静默 continue → 「识别中↔匹配中」无限空转 100+ 轮）。
+     *
+     * 按**归一化题干**计数：同一题连续 NoQuestion 累加；换题（翻页/刷新）从 1 重新计；
+     * 任何非 NoQuestion 决策路径调用 [reset] 清零。
+     */
+    class NoQuestionStall(private val limit: Int = NO_QUESTION_STALL_LIMIT) {
+        private var stem = ""
+        private var streak = 0
+
+        /** 记录一轮无选项；返回该题连续无选项轮数 */
+        fun record(normalizedStem: String): Int {
+            streak = if (normalizedStem == stem) streak + 1 else 1
+            stem = normalizedStem
+            return streak
+        }
+
+        fun reached(): Boolean = streak >= limit
+
+        fun reset() {
+            streak = 0
+            stem = ""
+        }
     }
 }

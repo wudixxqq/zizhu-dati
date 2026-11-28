@@ -65,6 +65,17 @@ class PaddleOcrEngine(
         )
         /** ORT 单算子线程数：移动端 4 为速度/功耗平衡点 */
         private const val INTRA_THREADS = 4
+
+        /**
+         * P0 选项区 ROI 二次识别档：放大 2 倍后长边放到 1920（净放大约 1.8x），
+         * thresh/boxThresh 按官方漏检参数组下调（仅异常场景触发，噪声容忍度高）。
+         */
+        val ROI_DET_PARAMS = DetParams(
+            limitSideLen = 1920,
+            thresh = 0.15f,
+            boxThresh = 0.3f,
+            unclipRatio = 1.4f
+        )
     }
 
     override val name: String get() = "PaddleOCR PP-OCRv6 tiny (ONNX, mobile/slim)"
@@ -118,33 +129,76 @@ class PaddleOcrEngine(
                 Log.w(TAG, "PP-OCR 推理失败: ${t.message}")
                 emptyList()
             }
-            // 逐行清洗并保持坐标对应
-            val out = ArrayList<OcrScreenParser.OcrLine>(boxes.size)
-            for (box in boxes) {
-                var line = OcrTextCleaner.cleanLine(box.text, removeDecoration = true, fixCjkSpacing = false)
-                    ?: continue
-                line = OcrTextCleaner.fixMislabelledOptions(listOf(line)).first()
-                line = OcrTextCleaner.normalizeOptionLabels(listOf(line)).first()
-                line = OcrTextCleaner.mergeCjkSpacing(line)
-                if (line.isEmpty()) continue
-                // 同行多按钮被并成一个检测框 → 按框内水平范围拆回多条带坐标的行
-                val segs = OcrScreenParser.splitMergedNavLine(line)
-                if (segs != null) {
-                    val xs = floatArrayOf(box.quad[0], box.quad[2], box.quad[4], box.quad[6])
-                    val minX = xs.minOrNull()!!.toFloat()
-                    val maxX = xs.maxOrNull()!!.toFloat()
-                    for ((seg, rel) in segs) {
-                        out += OcrScreenParser.OcrLine(
-                            seg,
-                            Point((minX + (maxX - minX) * rel).toInt(), box.centerY)
-                        )
-                    }
-                } else {
-                    out += OcrScreenParser.OcrLine(line, Point(box.centerX, box.centerY))
-                }
-            }
-            out
+            boxesToLines(boxes)
         }
+
+    /**
+     * P0（docs/stall-loop-investigation.md）：选项区放大二次识别。
+     * 题干正常但选项 0（超短选项「一/二」笔画稀疏、灰色低对比，主档 DB 漏检）时，
+     * 裁剪 [yTop, yBottom) 横带放大 2 倍 + 降阈值档重跑，坐标映射回原图。
+     */
+    override suspend fun recognizeOptionsRegion(
+        bitmap: Bitmap, yTop: Int, yBottom: Int
+    ): List<OcrScreenParser.OcrLine> {
+        val argb = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(argb, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        return recognizeOptionsPixels(argb, bitmap.width, bitmap.height, yTop, yBottom)
+    }
+
+    /** 像素级 ROI 入口（JVM 测试共用） */
+    suspend fun recognizeOptionsPixels(
+        argb: IntArray, w: Int, h: Int, yTop: Int, yBottom: Int
+    ): List<OcrScreenParser.OcrLine> = withContext(Dispatchers.Default) {
+        val roi = PpOcrCore.cropUpscale2x(argb, w, h, yTop, yBottom) ?: return@withContext emptyList()
+        val boxes = try {
+            synchronized(lock) {
+                ensureInit()
+                PpOcrCore.recognize(roi.first, roi.second, roi.third, det!!, rec!!, dict!!, ROI_DET_PARAMS, recParams)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "PP-OCR ROI 二次识别失败: ${t.message}")
+            emptyList()
+        }
+        // 坐标映射回原图：x/2、yTop + y/2
+        val mapped = boxes.map { box ->
+            val q = FloatArray(8)
+            for (k in 0 until 4) {
+                q[k * 2] = box.quad[k * 2] / 2f
+                q[k * 2 + 1] = yTop + box.quad[k * 2 + 1] / 2f
+            }
+            com.local.quizassist.ocr.ppocr.OcrBox(q, box.text, box.score)
+        }
+        boxesToLines(mapped)
+    }
+
+    /** 逐行清洗并保持坐标对应（主识别与 ROI 二次识别共用） */
+    private fun boxesToLines(boxes: List<com.local.quizassist.ocr.ppocr.OcrBox>): List<OcrScreenParser.OcrLine> {
+        val out = ArrayList<OcrScreenParser.OcrLine>(boxes.size)
+        for (box in boxes) {
+            var line = OcrTextCleaner.cleanLine(box.text, removeDecoration = true, fixCjkSpacing = false)
+                ?: continue
+            line = OcrTextCleaner.fixMislabelledOptions(listOf(line)).first()
+            line = OcrTextCleaner.normalizeOptionLabels(listOf(line)).first()
+            line = OcrTextCleaner.mergeCjkSpacing(line)
+            if (line.isEmpty()) continue
+            // 同行多按钮被并成一个检测框 → 按框内水平范围拆回多条带坐标的行
+            val segs = OcrScreenParser.splitMergedNavLine(line)
+            if (segs != null) {
+                val xs = floatArrayOf(box.quad[0], box.quad[2], box.quad[4], box.quad[6])
+                val minX = xs.minOrNull()!!.toFloat()
+                val maxX = xs.maxOrNull()!!.toFloat()
+                for ((seg, rel) in segs) {
+                    out += OcrScreenParser.OcrLine(
+                        seg,
+                        Point((minX + (maxX - minX) * rel).toInt(), box.centerY)
+                    )
+                }
+            } else {
+                out += OcrScreenParser.OcrLine(line, Point(box.centerX, box.centerY))
+            }
+        }
+        return out
+    }
 
     /** 释放原生会话；下次调用自动重新加载（练习会话间隔较长时归还内存） */
     override fun close() {

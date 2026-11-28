@@ -29,6 +29,13 @@ object SelectionDetector {
     const val MIN_BLUE_PIXELS = 250
 
     /**
+     * 蓝色连续横向宽度上限（px）：超过即色块（导航按钮/彩条），不是勾选圆点。
+     * 真机实测圆点直径 ≈50（小窗缩放后 ≈40），「上一题/下一题」按钮宽 ≥200——
+     * 幻影选项坐标落在按钮上时，纯计数会误判 SELECTED（q90 误报暂停根因之二）。
+     */
+    const val DOT_MAX_RUN_PX = 120
+
+    /**
      * 是否为控件的蓝色。
      * #0075FF → r=0,g=117,b=255：蓝通道高、且明显高于红/绿。
      * 页面蓝色按钮 (#2196F3 系) 也是蓝，因此扫描区域必须限制在选项行左侧。
@@ -55,16 +62,24 @@ object SelectionDetector {
         if (pixel == null) return State.UNKNOWN
         if (x1 <= x0 || y1 <= y0) return State.UNKNOWN
         var count = 0
+        var maxRunPx = 0
         // 步长 2：既把取像素次数降到 1/4，又不影响判定（选中约 1200 像素）
         var y = y0
         while (y <= y1) {
+            var run = 0
             var x = x0
             while (x <= x1) {
-                if (isControlBlue(pixel(x, y))) count++
+                if (isControlBlue(pixel(x, y))) {
+                    count++
+                    run++
+                    if (run * 2 > maxRunPx) maxRunPx = run * 2
+                } else run = 0
                 x += 2
             }
             y += 2
         }
+        // 宽幅蓝色横条 = 按钮/彩条，不是圆点（圆点直径 ≤50，横贯带宽的蓝必为色块）
+        if (maxRunPx > DOT_MAX_RUN_PX) return State.UNSELECTED
         return if (count * 4 >= MIN_BLUE_PIXELS) State.SELECTED else State.UNSELECTED
     }
 

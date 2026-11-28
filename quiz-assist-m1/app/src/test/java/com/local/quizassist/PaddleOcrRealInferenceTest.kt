@@ -211,6 +211,29 @@ class PaddleOcrRealInferenceTest {
         assertEquals("应点「正确」", listOf(0), (d as FlowDecision.Click).indices)
     }
 
+    @Test
+    fun `真机q28-超短选项ROI放大二次识别恢复`() {
+        // 夹具来源：2026-11-28 11:20 真机暂停界面截图（第 28 题，选项 A.二 B.一 C.一、二 肉眼可见）。
+        // 主档（1280）：超短/稀疏/灰色选项全部漏检，选项区只剩噪声框；
+        // ROI 档（944-1422 裁剪 ×2 放大 + thresh .15/boxThresh .3）：应恢复 A/B/C 选项行。
+        val (argb, w, h) = fixture("q28_pause.argb.gz")
+        val main = recognize(argb, w, h, DetParams(limitSideLen = 1280))
+        println("q28 主档 (${main.size} 行): " + main.joinToString(" | ") { it.text })
+        val optRegex = Regex("^\\s*[A-F][.、．:：]")
+        assertTrue("主档不应有选项行（复现漏检）", main.none { optRegex.containsMatchIn(it.text) })
+
+        val roi = com.local.quizassist.ocr.ppocr.PpOcrCore.cropUpscale2x(argb, w, h, 944, 1422)!!
+        val boxes = com.local.quizassist.ocr.ppocr.PpOcrCore.recognize(
+            roi.first, roi.second, roi.third, det!!, rec!!, dict,
+            DetParams(limitSideLen = 1920, thresh = 0.15f, boxThresh = 0.3f), RecParams()
+        )
+        println("ROI 原始框 (${boxes.size}): " + boxes.joinToString(" | ") { "${it.text}#${String.format(java.util.Locale.US, "%.2f", it.score)}" })
+        val texts = boxes.map { it.text }
+        val optCount = texts.count { optRegex.containsMatchIn(it) }
+        assertTrue("ROI 档应恢复 ≥2 个带字母选项行，实际 $optCount: $texts", optCount >= 2)
+        assertTrue("选项文字应含「一」或「二」", texts.any { it.contains("一") || it.contains("二") })
+    }
+
     // ---------- 场景 1：常规文本 ----------
 
     @Test

@@ -160,6 +160,23 @@ class PpOcrCoreTest {
         assertEquals("aba", text)
     }
 
+    @Test
+    fun `ROI裁剪放大-尺寸与像素复制正确`() {
+        val w = 4; val h = 100
+        val argb = IntArray(w * h) { it }
+        val roi = com.local.quizassist.ocr.ppocr.PpOcrCore.cropUpscale2x(argb, w, h, 40, 90)!!
+        val (px, nw, nh) = roi
+        assertEquals(8, nw)
+        assertEquals(100, nh)
+        // 源行 y=40（相对第 0 行）像素 x=0 → 值 160 → 输出行 0/1 列 0/1（横向复制）
+        assertEquals(160, px[0]); assertEquals(160, px[1]); assertEquals(160, px[nw]); assertEquals(160, px[nw + 1])
+        // 源行 y=41（相对第 1 行）像素 x=2 → 值 41*4+2=166 → 输出行 2/3 列 4/5
+        assertEquals(166, px[2 * nw + 4]); assertEquals(166, px[2 * nw + 5])
+        assertEquals(166, px[3 * nw + 4]); assertEquals(166, px[3 * nw + 5])
+        // 区域过小（<40 行）返回 null
+        assertEquals(null, com.local.quizassist.ocr.ppocr.PpOcrCore.cropUpscale2x(argb, w, h, 40, 45))
+    }
+
     // ---------- 合并导航行拆分 ----------
 
     @Test

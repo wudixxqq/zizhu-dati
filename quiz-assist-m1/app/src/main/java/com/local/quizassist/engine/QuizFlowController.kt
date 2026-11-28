@@ -143,6 +143,7 @@ class QuizFlowController(
         RunLog.i("无障碍服务就绪=${service.isReady.get()}，采集方式=${if (captureCoordinator != null) "节点+OCR兜底" else "仅节点"}")
 
         val failCounter = FlowPolicy.FailCounter()
+        val noQuestionStall = FlowPolicy.NoQuestionStall()
         var lastStem = ""
         var lastSnapshot: ScreenSnapshot? = null
         var loopCount = 0
@@ -233,6 +234,7 @@ class QuizFlowController(
             // ---- MATCH：匹配决策 ----
             setState(FlowState.MATCHING)
             val decision = decider.decide(snapshot)
+            if (decision !is FlowDecision.NoQuestion) noQuestionStall.reset()
 
             when (decision) {
                 is FlowDecision.Click -> {
@@ -290,6 +292,26 @@ class QuizFlowController(
                 }
 
                 is FlowDecision.NoQuestion -> {
+                    // 停滞保护（真机 q28 死循环根因修复）：题干正常但选项为 0——
+                    // 超短/低对比选项漏检或页面未加载完时旧逻辑静默 continue，
+                    // 「识别中↔匹配中」无限空转 100+ 轮。同题连续计数达上限 → 明确告警并暂停。
+                    val streak = noQuestionStall.record(
+                        com.local.quizassist.core.TextNormalizer.normalize(snapshot.stem)
+                    )
+                    if (streak == 1) {
+                        RunLog.w("题干正常但选项为 0（超短/低对比选项可能漏检，或页面未加载完）：${snapshot.stem.take(30)}")
+                    }
+                    if (noQuestionStall.reached()) {
+                        noQuestionStall.reset()
+                        failCounter.recordFail()
+                        autoPause(
+                            "当前题目连续 ${FlowPolicy.NO_QUESTION_STALL_LIMIT} 轮没有选项：「${snapshot.stem.take(24)}」。" +
+                                "选项可能存在但未被识别（超短选项/低对比度），或页面未加载完成。" +
+                                "请手动作答该题并点「下一题」翻页后，点「开始」继续"
+                        )
+                    }
+                    // P2：NoQuestion 也要刷新面板统计（旧逻辑 continue 跳过 onProgress → 面板数字冻结）
+                    listener?.onProgress(stats, snapshot.stem)
                     delay(FlowPolicy.LOOP_TICK_MS)
                     continue
                 }
@@ -323,6 +345,10 @@ class QuizFlowController(
     /** 选中校验结果 */
     private data class VerifyOutcome(val verified: Boolean, val detail: String)
 
+    /** 错位证据下标 → 「idx=0「RB」」诊断文案（重复框幻影常带异常文字，直接展示便于排查） */
+    private fun List<Int>.describeOptions(options: List<com.local.quizassist.engine.model.ScreenOption>): String =
+        joinToString("、") { "idx=$it「${options.getOrNull(it)?.text?.take(14) ?: ""}」" }
+
     /**
      * 点选答案并校验是否真正选中（门禁核心）。
      *
@@ -347,19 +373,20 @@ class QuizFlowController(
             return VerifyOutcome(false, "选项下标越界 下标=$indices 共=${snapshot.options.size}")
         }
         val canVerify = snapshot.options.all { it.center != null }
+        val centers = snapshot.options.map { it.center }
 
         // 1) 点前状态（全部选项）
         val before = if (canVerify) readSelection(service, snapshot.options) else null
         if (before != null) {
             val targetsSelected = indices.all { before[it] == SelectionDetector.State.SELECTED }
-            val wrongOnes = before.withIndex().filter { it.index !in indices && it.value == SelectionDetector.State.SELECTED }
+            val wrongOnes = FlowPolicy.wrongSelectionEvidence(before, indices, centers)
             if (targetsSelected && wrongOnes.isEmpty()) {
                 return VerifyOutcome(true, "点前已是选中态：${targets.map { it.text }}")
             }
             if (wrongOnes.isNotEmpty()) {
                 return VerifyOutcome(
                     false,
-                    "点前已有非目标选项被选中(idx=${wrongOnes.joinToString { it.index.toString() }})，" +
+                    "点前已有非目标选项被选中(${wrongOnes.describeOptions(snapshot.options)})，" +
                         "疑似触摸错位，请人工修正后点「继续」"
                 )
             }
@@ -384,7 +411,7 @@ class QuizFlowController(
                     current.withIndex().joinToString(" ") { (i, s) -> "${snapshot.options.getOrNull(i)?.text ?: i}=$s" }
             )
             val targetsSelected = indices.all { current[it] == SelectionDetector.State.SELECTED }
-            val wrongOnes = current.withIndex().filter { it.index !in indices && it.value == SelectionDetector.State.SELECTED }
+            val wrongOnes = FlowPolicy.wrongSelectionEvidence(current, indices, centers)
             if (targetsSelected && wrongOnes.isEmpty()) {
                 return VerifyOutcome(true, "第 ${attempt + 1} 次校验全部选中")
             }
@@ -392,7 +419,7 @@ class QuizFlowController(
             if (wrongOnes.isNotEmpty()) {
                 return VerifyOutcome(
                     false,
-                    "点击错位：非目标选项被选中(idx=${wrongOnes.joinToString { it.index.toString() }})，" +
+                    "点击错位：非目标选项被选中(${wrongOnes.describeOptions(snapshot.options)})，" +
                         "疑似 MIUI 小窗/分屏，请切全屏后人工处理"
                 )
             }
@@ -401,7 +428,7 @@ class QuizFlowController(
         }
         val finalStates = readSelection(service, snapshot.options)
         val finalTargetsOk = indices.all { finalStates[it] == SelectionDetector.State.SELECTED }
-        val finalWrong = finalStates.withIndex().any { it.index !in indices && it.value == SelectionDetector.State.SELECTED }
+        val finalWrong = FlowPolicy.wrongSelectionEvidence(finalStates, indices, centers).isNotEmpty()
         return if (finalTargetsOk && !finalWrong) VerifyOutcome(true, "最终校验全部选中")
         else VerifyOutcome(
             false,

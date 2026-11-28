@@ -29,6 +29,15 @@ interface OcrEngine {
     suspend fun recognizeSnapshot(bitmap: Bitmap) =
         OcrScreenParser.parse(recognizeLines(bitmap))
 
+    /**
+     * P0（docs/stall-loop-investigation.md）：选项区放大二次识别——
+     * 题干正常但选项为 0（超短/低对比选项漏检）时由 CaptureCoordinator 调用。
+     * 不支持 ROI 的引擎返回空列表。
+     */
+    suspend fun recognizeOptionsRegion(
+        bitmap: android.graphics.Bitmap, yTop: Int, yBottom: Int
+    ): List<OcrScreenParser.OcrLine> = emptyList()
+
     /** 释放资源 */
     fun close() {}
 }

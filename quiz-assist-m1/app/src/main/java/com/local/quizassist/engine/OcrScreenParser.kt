@@ -52,6 +52,58 @@ object OcrScreenParser {
         return t.contains("上一")
     }
 
+    /** 选项标签（字母+分隔符）——供内嵌拆分与测试复用 */
+    private val embeddedLabel = Regex("([A-Fa-f])\\s*[.、．:：]")
+
+    /**
+     * 拆分「行内内嵌下一个选项标签」的合并文本行（P0，docs/option-conflict-investigation.md）。
+     *
+     * 两种安全拆分形态（其余一律不拆，防误伤）：
+     * ① 行首仅标点 + 首个标签：`]C.快开门式…`（B 折行尾与 C 首行被 DB 并框）；
+     *    且该标签字母必须是 B~F（A 永远是行首标签，不作续接拆分）。
+     * ② 行内出现**相邻字母序**标签串：`B.争取时间C.生命支持`（横向并框）。
+     *
+     * 防误伤要点：标签前一个字符必须是字母/数字（如 "CD.光盘"、"1-2秒。"）则不视为选项标签；
+     * 时间/编号类 "12:30"、"3." 不含 A-F 字母标签，天然不命中。
+     *
+     * @return 拆分后的段列表（≥2 段），无需拆分返回 null
+     */
+    fun splitEmbeddedOptionLabels(text: String): List<String>? {
+        val ms = embeddedLabel.findAll(text)
+            .filter { m ->
+                // 标签字母前若紧邻 ASCII 字母/数字，则是单词/编号内部（CD.、0A.）而非选项标签；
+                // 汉字前缀（「原则C.」）不算——isLetterOrDigit 会把汉字判为字母，必须显式限定 ASCII
+                val start = m.range.first
+                start == 0 || !(text[start - 1] in 'a'..'z' || text[start - 1] in 'A'..'Z' || text[start - 1] in '0'..'9')
+            }
+            .map { it.range.first to it.groupValues[1].uppercase() }
+            .toList()
+        if (ms.isEmpty()) return null
+        val points = sortedSetOf<Int>()
+        // 形态①：首个标签前只有标点（无字母数字）
+        val first = ms[0]
+        if (first.first > 0 && first.second.single() in 'B'..'F' &&
+            text.substring(0, first.first).none { it.isLetterOrDigit() }
+        ) {
+            points.add(first.first)
+        }
+        // 形态②：连续字母序标签（B→C、C→D…）出现在行内
+        for (i in 1 until ms.size) {
+            val a = ms[i - 1].second.single(); val b = ms[i].second.single()
+            if (b - a == 1 && ms[i].first > 0) points.add(ms[i].first)
+        }
+        if (points.isEmpty()) return null
+        val segs = mutableListOf<String>()
+        var from = 0
+        for (p in points) {
+            if (p > from) { segs.add(text.substring(from, p).trim()); from = p }
+        }
+        segs.add(text.substring(from).trim())
+        return if (segs.size >= 2 && segs.all { it.isNotEmpty() } &&
+            segs.drop(1).all { embeddedLabel.containsMatchIn(it) }
+        ) segs else null
+    }
+
     private val typeLabels = mapOf(
         "单选题" to QuestionType.SINGLE,
         "多选题" to QuestionType.MULTIPLE,
@@ -127,13 +179,31 @@ object OcrScreenParser {
     fun parse(lines: List<OcrLine>): ScreenSnapshot? {
         // ML Kit 的元素顺序**不保证自上而下**（实测选项的折行续行会被排到最前面），
         // 而选项/题干的解析依赖阅读顺序 → 统一按 (y, x) 排序后再解析。
-        val cleaned = lines
+        val sorted = lines
             .map { it.copy(text = it.text.trim().replace(Regex("\\s+"), " ")) }
             .filter { it.text.isNotEmpty() }
             .sortedWith(
-                // 行容差 20px：同一行的元素（字母块与其正文 y 常差几像素）必须挨在一起，行内按 x 排
+                // 行容差 20px：同一行的元素（标签块与其正文 y 常差几像素）必须挨在一起，行内按 x 排
                 compareBy({ it.center.y / 20 }, { it.center.x })
             )
+        // P0（docs/option-conflict-investigation.md）：拆分「内嵌新选项标签」的 OCR 合并框——
+        // 真机 q69：B 选项折行尾「”」与 C 首行被 DB 并框，rec 输出 "]C.快开…"，
+        // 不拆分则续行合并规则会把 C 吞进 B → 一条污染选项命中两个答案 → conflict PAUSE。
+        val cleaned = ArrayList<OcrLine>(sorted.size)
+        for (l in sorted) {
+            val segs = splitEmbeddedOptionLabels(l.text)
+            if (segs == null) {
+                cleaned.add(l)
+            } else {
+                segs.forEachIndexed { i, s ->
+                    if (s.isNotEmpty()) {
+                        // 纵向并框启发：尾段位于合并框下半部，按行距下移；
+                        // 横向并框（同行两选项）时 x 不变仅拆文本，坐标误差可接受
+                        cleaned.add(OcrLine(s, if (i == 0) l.center else Point(l.center.x, l.center.y + 40 * i)))
+                    }
+                }
+            }
+        }
         if (cleaned.isEmpty()) return null
 
         // 「下一题」按钮坐标：必须与「上一题/提交试卷」锚点**同一行**才接受。
@@ -177,6 +247,17 @@ object OcrScreenParser {
 
         for (line in cleaned) {
             val text = line.text
+
+            // 0) 导航行碎片防御（真机 q90 2026-11-28 12:07：「上一题」按钮被 OCR 误读成
+            //    「F」+「题」两个碎片，「F」命中独立字母块规则 → 「题」被登记为第 5 个
+            //    幻影选项，坐标正落在蓝色导航按钮上 → 点前选中校验误判 SELECTED → 误报暂停）。
+            //    导航行带（锚点 ±45px）内、本身不是导航/框架关键词的行一律按按钮碎片丢弃。
+            if (anchorY != null && kotlin.math.abs(line.center.y - anchorY) <= 45 &&
+                !isNav(text) && !isChrome(text) && text.length <= 2 &&
+                text.none { it in ".、．:：,，" }
+            ) {
+                continue
+            }
 
             // 1) 独立字母块
             val prefixOnly = optionPrefixOnly.matchEntire(text)
