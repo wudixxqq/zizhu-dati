@@ -1,0 +1,152 @@
+package com.local.quizassist.core.answer
+
+import com.local.quizassist.core.Similarity
+import com.local.quizassist.core.TextNormalizer
+import com.local.quizassist.core.model.QuestionType
+
+/**
+ * 屏幕选项匹配：题库文字答案 ↔ 屏幕 OCR 选项文字。
+ * 乱序兼容的最终一步——返回屏幕侧命中的选项下标（OCR 层负责带上点击坐标）。
+ *
+ * 注意：传入的 screenOptions 应为**已剥离 "A. " 字母前缀**的纯文字
+ * （OCR 行解析属于 M3 交付，本类只做文字级匹配）。
+ */
+data class ScreenOptionMatch(
+    val answerText: String,
+    val optionIndex: Int,
+    val score: Double
+)
+
+data class ScreenMatchResult(
+    val matches: List<ScreenOptionMatch>,
+    /** 没有在屏幕上找到对应选项的答案文字 */
+    val unmatchedAnswers: List<String>,
+    /** 多个答案文字命中了同一个屏幕选项（答案互相为子串等歧义） */
+    val conflict: Boolean
+) {
+    val isComplete: Boolean get() = unmatchedAnswers.isEmpty() && !conflict
+    val optionIndices: List<Int> get() = matches.map { it.optionIndex }.distinct().sorted()
+}
+
+object ScreenOptionMatcher {
+
+    private const val EQUAL = 1.0
+    private const val CONTAIN_BASE = 0.90
+
+    /** 模糊兜底：最低对齐相似度（OCR 把选项字识错时用） */
+    private const val FUZZY_MIN = 0.45
+    /** 模糊兜底：最佳候选必须领先第二名这么多（避免「10秒」误配「10分钟」） */
+    private const val FUZZY_MARGIN = 0.20
+    /** 模糊兜底：答案文字太短（≤2 字）不参与，避免「对/错」类误配 */
+    private const val FUZZY_MIN_ANSWER_LEN = 3
+    /** 启用「长文本覆盖率」所需的最小长度（长短串都要达到） */
+    private const val FUZZY_LONG_LEN = 12
+
+    private val yesAliases = listOf("对", "正确", "√", "是")
+    private val noAliases = listOf("错", "错误", "×", "否")
+
+    /**
+     * @param threshold LCS 相似度阈值，包含关系不受此限制
+     */
+    fun match(
+        type: QuestionType,
+        answerTexts: List<String>,
+        screenOptions: List<String>,
+        threshold: Double = 0.80
+    ): ScreenMatchResult {
+        val normOptions = screenOptions.map { TextNormalizer.normalizeOption(it) }
+        val matches = mutableListOf<ScreenOptionMatch>()
+        val unmatched = mutableListOf<String>()
+
+        for (ans in answerTexts) {
+            val targets: List<String> =
+                if (type == QuestionType.JUDGE) judgeAliases(ans) else listOf(ans)
+            var bestIdx = -1
+            var bestScore = 0.0
+            for ((i, on) in normOptions.withIndex()) {
+                if (on.isEmpty()) continue
+                for (t in targets) {
+                    val tn = TextNormalizer.normalizeOption(t)
+                    if (tn.isEmpty()) continue
+                    val score = when {
+                        on == tn -> EQUAL
+                        on.contains(tn) || tn.contains(on) ->
+                            CONTAIN_BASE + 0.1 * minOf(on.length, tn.length) / maxOf(on.length, tn.length)
+                        else -> Similarity.lcsRatio(on, tn)
+                    }
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestIdx = i
+                    }
+                }
+            }
+            if (bestIdx >= 0 && bestScore >= threshold) {
+                matches += ScreenOptionMatch(ans, bestIdx, bestScore)
+            } else {
+                unmatched += ans
+            }
+        }
+
+        // 模糊兜底：精确匹配失败的答案，若存在「唯一且明显领先」的候选则认它
+        // （真机实测 OCR 会把「瞳孔散大」识成「瞳乳歆大」，LCS=0.5 低于阈值）
+        val stillUnmatched = mutableListOf<String>()
+        for (ans in unmatched) {
+            val ansLen = TextNormalizer.normalizeOption(ans).length
+            val candidates = normOptions.mapIndexedNotNull { i, on ->
+                if (on.isEmpty()) return@mapIndexedNotNull null
+                var best = 0.0
+                for (t in if (type == QuestionType.JUDGE) judgeAliases(ans) else listOf(ans)) {
+                    val tn = TextNormalizer.normalizeOption(t)
+                    if (tn.isEmpty()) continue
+                    // 模糊档用两种度量取大值：
+                    // 1) 同位置字对齐率：OCR 错字多在词中间，首尾仍对齐
+                    //    （瞳孔散大→瞳乳歆大 = 0.5；而 超过2秒→1-2秒 只有 0.25，不会误配）
+                    // 2) 长文本覆盖率：屏幕把长选项截断/错字时，屏幕文字大部分都在答案里
+                    //    （仅对长短串都 ≥12 字生效，避免「10秒」误配「10分钟」）
+                    val s = if (on.contains(tn) || tn.contains(on)) CONTAIN_BASE else {
+                        val aligned = alignedSimilarity(on, tn)
+                        val minLen = minOf(on.length, tn.length)
+                        val coverage =
+                            if (minLen >= FUZZY_LONG_LEN) Similarity.lcsLength(on, tn).toDouble() / minLen else 0.0
+                        maxOf(aligned, coverage)
+                    }
+                    if (s > best) best = s
+                }
+                if (best >= FUZZY_MIN) i to best else null
+            }.sortedByDescending { it.second }
+
+            val best = candidates.firstOrNull()
+            val second = candidates.getOrNull(1)
+            val uniqueEnough = best != null &&
+                (second == null || best.second - second.second >= FUZZY_MARGIN)
+            if (ansLen >= FUZZY_MIN_ANSWER_LEN && uniqueEnough) {
+                matches += ScreenOptionMatch(ans, best!!.first, best.second)
+            } else {
+                stillUnmatched += ans
+            }
+        }
+
+        val conflict = matches.groupBy { it.optionIndex }.any { it.value.size > 1 }
+        return ScreenMatchResult(matches, stillUnmatched, conflict)
+    }
+
+    /** 判断题答案「对/错」扩展成屏幕可能显示的同义说法 */
+    private fun judgeAliases(answerText: String): List<String> {
+        val n = TextNormalizer.normalizeOption(answerText)
+        return when {
+            yesAliases.any { TextNormalizer.normalizeOption(it) == n } -> yesAliases
+            noAliases.any { TextNormalizer.normalizeOption(it) == n } -> noAliases
+            else -> listOf(answerText)
+        }
+    }
+
+    /** 同位置字对齐率：位置相同的字符数 / 较长串长度 */
+    private fun alignedSimilarity(a: String, b: String): Double {
+        val maxLen = maxOf(a.length, b.length)
+        if (maxLen == 0) return 0.0
+        var same = 0
+        val n = minOf(a.length, b.length)
+        for (i in 0 until n) if (a[i] == b[i]) same++
+        return same.toDouble() / maxLen
+    }
+}

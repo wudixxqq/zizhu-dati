@@ -1,0 +1,122 @@
+package com.local.quizassist.ui
+
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Binder
+import android.os.IBinder
+import android.provider.Settings
+import android.util.Log
+import com.local.quizassist.R
+
+/**
+ * 练习期间的前台服务：保持进程存活并承载悬浮窗控制面板。
+ * 无障碍服务负责真正的节点读取与点击，本服务只做「会话外壳」。
+ *
+ * ── 关键约束（曾导致「点击开始练习即崩溃」）────────────────────────────
+ * Android 要求：由 `startForegroundService()` 启动的服务，必须在 5 秒内调用
+ * `startForeground()`，否则系统抛 `ForegroundServiceDidNotStartInTimeException`
+ * 并杀掉进程（连带导致无障碍服务绑定断开、提示"无法运行"）。
+ *
+ * 因此本类在 `onStartCommand()` 的**第一行**就调用 `startForeground()`，
+ * 不做任何可能抛异常或耗时的操作；后续逻辑（含权限校验失败）都在其后执行。
+ */
+class PracticeService : Service() {
+
+    inner class LocalBinder : Binder() {
+        val session: PracticeSession get() = practiceSession
+    }
+
+    private val binder = LocalBinder()
+    private lateinit var practiceSession: PracticeSession
+
+    override fun onCreate() {
+        super.onCreate()
+        practiceSession = PracticeSession(this).also { it.attachService(this) }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // ⚠️ 必须最先执行：满足 Android 的 5 秒前台服务契约
+        promoteToForeground()
+
+        try {
+            when (intent?.action) {
+                ACTION_START -> {
+                    // 真正开始答题：显示控制面板 + 启动主循环
+                    if (Settings.canDrawOverlays(this)) {
+                        practiceSession.showPanel()
+                    } else {
+                        Log.w(TAG, "缺少悬浮窗权限，控制面板不可用（练习仍会启动）")
+                    }
+                    practiceSession.startPractice()
+                }
+                ACTION_SHOW_PANEL -> {
+                    if (Settings.canDrawOverlays(this)) {
+                        practiceSession.showPanel()
+                    } else {
+                        Log.w(TAG, "缺少悬浮窗权限，无法显示控制面板")
+                    }
+                }
+                ACTION_STOP -> {
+                    practiceSession.stopPractice()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        } catch (t: Throwable) {
+            // 兜底：Service 内任何未捕获异常都会导致进程被杀，
+            // 进而让无障碍服务断开。必须在这里吃掉并记录。
+            Log.e(TAG, "onStartCommand 处理异常: ${t.message}", t)
+            crashLog("onStartCommand: ${t.javaClass.simpleName}: ${t.message}")
+        }
+        return START_STICKY
+    }
+
+    /** 进入前台：带明确的服务类型，避免 Android 14+ 的类型校验失败 */
+    private fun promoteToForeground() {
+        try {
+            val notification = practiceSession.buildNotification(getString(R.string.state_idle))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    PracticeSession.NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(PracticeSession.NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground 失败: ${t.message}", t)
+            crashLog("startForeground: ${t.javaClass.simpleName}: ${t.message}")
+            // 失败也不能让服务裸奔——退化为普通 startForeground 再试一次
+            runCatching {
+                startForeground(PracticeSession.NOTIFICATION_ID, practiceSession.buildNotification("启动中"))
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onDestroy() {
+        runCatching { practiceSession.stopPractice() }
+        super.onDestroy()
+    }
+
+    /** 写本地崩溃日志，供 adb 拉取排查 */
+    private fun crashLog(message: String) {
+        runCatching {
+            java.io.File(filesDir, "crash_log.txt").appendText(
+                "${System.currentTimeMillis()} $message\n"
+            )
+        }
+    }
+
+    companion object {
+        private const val TAG = "PracticeService"
+        const val ACTION_SHOW_PANEL = "com.local.quizassist.action.SHOW_PANEL"
+        /** 启动练习（显示面板 + 启动主循环） */
+        const val ACTION_START = "com.local.quizassist.action.START"
+        const val ACTION_STOP = "com.local.quizassist.action.STOP"
+    }
+}

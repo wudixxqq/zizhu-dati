@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  无障碍服务能力声明。
+
+  canTakeScreenshot：Android 11 (API 30) 起，调用 AccessibilityService.takeScreenshot()
+  必须显式声明该能力，否则系统直接拒绝：
+    "Services don't have the capability of taking the screenshot."
+  本程序的 OCR 兜底路径依赖它。
+
+  canPerformGestures：允许 dispatchGesture，用于无节点可点击时的坐标点击。
+
+  flagReportViewIds / flagIncludeNotImportantViews：尽可能暴露更多节点，
+  有助于在可读节点的应用上走零误差的节点路径。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/a11y_service_desc"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:notificationTimeout="100"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds" />

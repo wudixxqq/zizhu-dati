@@ -1,0 +1,158 @@
+package com.local.quizassist.ocr
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.util.Log
+import com.local.quizassist.QuizApp
+import com.local.quizassist.engine.OcrScreenParser
+import com.local.quizassist.engine.OcrTextCleaner
+import com.local.quizassist.engine.model.Point
+import com.local.quizassist.ocr.ppocr.DetParams
+import com.local.quizassist.ocr.ppocr.OnnxOrtRunner
+import com.local.quizassist.ocr.ppocr.PpOcrCore
+import com.local.quizassist.ocr.ppocr.RecParams
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * PaddleOCR Mobile/Slim 轻量引擎（PP-OCRv6 tiny，官方 ONNX 导出）。
+ *
+ * 模型来源（PaddlePaddle 官方仓库，随 APK assets 打包，端侧离线推理，无网络权限）：
+ * - PaddlePaddle/PP-OCRv6_tiny_det_onnx  (1.7 MB)
+ * - PaddlePaddle/PP-OCRv6_tiny_rec_onnx  (4.3 MB)
+ * 推理后端：官方 `com.microsoft.onnxruntime:onnxruntime-android`。
+ *
+ * 输出契约与旧引擎完全一致：`recognizeLines` 返回**已完成通用清洗**、
+ * 带像素中心坐标的 [OcrScreenParser.OcrLine]，下游解析/匹配/点击零修改。
+ *
+ * 移动端性能参数（见 docs/ocr-engine-comparison.md 真机基准）：
+ * - det 长边 960、boxThresh 0.4、unclip 1.4（官方默认，漏框可放宽）
+ * - rec 高 48 / 宽 ≤320、置信度下限 0.30、4 推理线程
+ */
+class PaddleOcrEngine(
+    private val context: Context = QuizApp.appContext,
+    /** 实例级参数覆盖：供真机探针 A/B 调参（默认取 companion 生产值） */
+    private val detParamsOverride: DetParams? = null,
+    private val recParamsOverride: RecParams? = null,
+    private val intraThreads: Int = INTRA_THREADS,
+    private val useXnnpack: Boolean = false
+) : OcrEngine {
+
+    private val detParams get() = detParamsOverride ?: DEFAULT_DET_PARAMS
+    private val recParams get() = recParamsOverride ?: DEFAULT_REC_PARAMS
+
+    companion object {
+        private const val TAG = "QuizOcr"
+        private const val DET_ASSET = "ocr/ppocrv6_tiny_det.onnx"
+        private const val REC_ASSET = "ocr/ppocrv6_tiny_rec.onnx"
+        private const val DICT_ASSET = "ocr/ppocrv6_tiny_dict.txt"
+
+        /** 进程级共享实例：ONNX 会话是重量级对象，跨练习会话复用 */
+        val shared: PaddleOcrEngine by lazy { PaddleOcrEngine() }
+
+        // 推理性能/准确率平衡参数（真机调优入口）
+        val DEFAULT_DET_PARAMS = DetParams(
+            // 真机实测：960 时按钮小字（白字蓝底）检测框只盖住末字 → 1280 恢复整词
+            limitSideLen = 1280,
+            thresh = 0.2f,
+            boxThresh = 0.4f,
+            unclipRatio = 1.4f
+        )
+        val DEFAULT_REC_PARAMS = RecParams(
+            imgH = 48,
+            maxImgW = 320,
+            minScore = 0.30f
+        )
+        /** ORT 单算子线程数：移动端 4 为速度/功耗平衡点 */
+        private const val INTRA_THREADS = 4
+    }
+
+    override val name: String get() = "PaddleOCR PP-OCRv6 tiny (ONNX, mobile/slim)"
+
+    private val lock = Any()
+    private var det: OnnxOrtRunner? = null
+    private var rec: OnnxOrtRunner? = null
+    private var dict: List<String>? = null
+
+    /** 分阶段耗时回调（探针 A/B 定位用；生产为 null 零开销） */
+    var onStageTiming: ((String, Long) -> Unit)? = null
+
+    override suspend fun isReady(): Boolean = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            runCatching { ensureInit() }.isSuccess
+        }
+    }
+
+    private fun ensureInit() {
+        if (det != null && rec != null && dict != null) return
+        val assets = context.assets
+        Log.i(TAG, "加载 PP-OCRv6 tiny 模型…")
+        val t0 = System.currentTimeMillis()
+        det = OnnxOrtRunner.create(assets.open(DET_ASSET).readBytes(), intraThreads, useXnnpack)
+        rec = OnnxOrtRunner.create(assets.open(REC_ASSET).readBytes(), intraThreads, useXnnpack)
+        dict = assets.open(DICT_ASSET).bufferedReader().use { it.readLines() }
+        Log.i(TAG, "模型就绪（${System.currentTimeMillis() - t0}ms，字典 ${dict?.size} 项）")
+    }
+
+    /**
+     * 识别位图中的文字行（自上而下），带清洗与坐标。
+     *
+     * 清洗与旧管线 fullPipeline 同规则，但逐行进行（cleanLine），
+     * 保证「文本↔坐标」不因整行过滤而错位。
+     */
+    override suspend fun recognizeLines(bitmap: Bitmap): List<OcrScreenParser.OcrLine> {
+        val argb = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(argb, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        return recognizePixels(argb, bitmap.width, bitmap.height)
+    }
+
+    /** 像素级入口（JVM 测试与 Bitmap 路径共用同一管线） */
+    suspend fun recognizePixels(argb: IntArray, w: Int, h: Int): List<OcrScreenParser.OcrLine> =
+        withContext(Dispatchers.Default) {
+            val boxes = try {
+                synchronized(lock) {
+                    ensureInit()
+                    PpOcrCore.recognize(argb, w, h, det!!, rec!!, dict!!, detParams, recParams, onStageTiming)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "PP-OCR 推理失败: ${t.message}")
+                emptyList()
+            }
+            // 逐行清洗并保持坐标对应
+            val out = ArrayList<OcrScreenParser.OcrLine>(boxes.size)
+            for (box in boxes) {
+                var line = OcrTextCleaner.cleanLine(box.text, removeDecoration = true, fixCjkSpacing = false)
+                    ?: continue
+                line = OcrTextCleaner.fixMislabelledOptions(listOf(line)).first()
+                line = OcrTextCleaner.normalizeOptionLabels(listOf(line)).first()
+                line = OcrTextCleaner.mergeCjkSpacing(line)
+                if (line.isEmpty()) continue
+                // 同行多按钮被并成一个检测框 → 按框内水平范围拆回多条带坐标的行
+                val segs = OcrScreenParser.splitMergedNavLine(line)
+                if (segs != null) {
+                    val xs = floatArrayOf(box.quad[0], box.quad[2], box.quad[4], box.quad[6])
+                    val minX = xs.minOrNull()!!.toFloat()
+                    val maxX = xs.maxOrNull()!!.toFloat()
+                    for ((seg, rel) in segs) {
+                        out += OcrScreenParser.OcrLine(
+                            seg,
+                            Point((minX + (maxX - minX) * rel).toInt(), box.centerY)
+                        )
+                    }
+                } else {
+                    out += OcrScreenParser.OcrLine(line, Point(box.centerX, box.centerY))
+                }
+            }
+            out
+        }
+
+    /** 释放原生会话；下次调用自动重新加载（练习会话间隔较长时归还内存） */
+    override fun close() {
+        synchronized(lock) {
+            runCatching { det?.close() }
+            runCatching { rec?.close() }
+            det = null
+            rec = null
+        }
+    }
+}

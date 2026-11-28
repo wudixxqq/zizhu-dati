@@ -1,0 +1,16 @@
+# 工作区工具内部目录
+.workbuddy/
+.screenshots/
+
+# Android / Gradle 构建产物
+quiz-assist-m1/.gradle/
+quiz-assist-m1/**/build/
+quiz-assist-m1/local.properties
+*.iml
+.idea/
+.kotlin/
+
+# 系统杂项
+.DS_Store
+Thumbs.db
+*.log
