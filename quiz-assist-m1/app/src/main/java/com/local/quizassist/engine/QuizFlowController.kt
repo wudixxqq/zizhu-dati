@@ -53,6 +53,8 @@ class QuizFlowController(
         fun onState(state: FlowState) {}
         fun onProgress(stats: QuizStats, currentStem: String) {}
         fun onPause(reason: String) {}
+        /** 异常提示（声音+悬浮窗提示区）：题干已识别但答案无法确认/交互异常时回调 */
+        fun onAlert(stem: String, answers: List<String>, letters: String, reason: String) {}
         fun onUnmatched(stem: String) {}
         fun onFinished(reason: String, stats: QuizStats) {}
         /** 当前前台不是目标应用，等待用户切换（不计入失败） */
@@ -256,7 +258,11 @@ class QuizFlowController(
                         stats.ambiguous++
                         failCounter.recordFail()
                         RunLog.w("答案未确认选中，不翻页：${outcome.detail}")
-                        autoPause("答案未确认选中，已暂停且未翻页：${outcome.detail}。请手动检查后点「开始」继续")
+                        // 答案区域交互异常：声音提示 + 悬浮窗展示题干/答案（点选没生效，用户需要知道该选什么）
+                        autoPause(
+                            "答案未确认选中，已暂停且未翻页：${outcome.detail}。请手动检查后点「开始」继续",
+                            AlertInfo(snapshot.stem, decision.answerTexts, decision.letters)
+                        )
                         continue
                     }
                 }
@@ -270,7 +276,10 @@ class QuizFlowController(
                     RunLog.decision(snapshot.stem, snapshot.optionTexts, "SKIP", "题库未收录或题干无法唯一匹配")
                     lastStem = snapshot.stem
                     lastSnapshot = snapshot
-                    autoPause("本题题库未收录（或无法唯一匹配），已暂停：请手动作答并点「下一题」，再点「开始」继续")
+                    autoPause(
+                        "本题题库未收录（或无法唯一匹配），已暂停：请手动作答并点「下一题」，再点「开始」继续",
+                        AlertInfo(snapshot.stem, emptyList(), "")
+                    )
                     continue
                 }
 
@@ -280,7 +289,14 @@ class QuizFlowController(
                     RunLog.decision(snapshot.stem, snapshot.optionTexts, "PAUSE", decision.reason + " " + decision.detail)
                     // 候选题干逐行展示，便于用户对照屏幕判断
                     listener?.onPause(decision.reason + "\n" + decision.detail.joinToString("\n"))
-                    autoPause(decision.reason)
+                    // 仅识别到题干但答案无法确认（未找到/歧义/冲突）：声音 + 题干/答案提示
+                    autoPause(
+                        decision.reason,
+                        AlertInfo(
+                            decision.stem.ifBlank { snapshot.stem },
+                            decision.answerTexts, decision.letters
+                        )
+                    )
                     continue
                 }
 
@@ -307,7 +323,8 @@ class QuizFlowController(
                         autoPause(
                             "当前题目连续 ${FlowPolicy.NO_QUESTION_STALL_LIMIT} 轮没有选项：「${snapshot.stem.take(24)}」。" +
                                 "选项可能存在但未被识别（超短选项/低对比度），或页面未加载完成。" +
-                                "请手动作答该题并点「下一题」翻页后，点「开始」继续"
+                                "请手动作答该题并点「下一题」翻页后，点「开始」继续",
+                            AlertInfo(snapshot.stem, emptyList(), "")
                         )
                     }
                     // P2：NoQuestion 也要刷新面板统计（旧逻辑 continue 跳过 onProgress → 面板数字冻结）
@@ -589,9 +606,17 @@ class QuizFlowController(
         null
     }
 
-    private suspend fun autoPause(reason: String) {
+    private suspend fun autoPause(reason: String) = autoPause(reason, null)
+
+    /** 悬浮窗提示区数据（异常场景：题干+答案+屏幕字母） */
+    private data class AlertInfo(
+        val stem: String, val answers: List<String>, val letters: String
+    )
+
+    private suspend fun autoPause(reason: String, alert: AlertInfo?) {
         isPaused = true
         setState(FlowState.PAUSED)
+        if (alert != null) listener?.onAlert(alert.stem, alert.answers, alert.letters, reason)
         listener?.onPause(reason)
         Log.w(TAG, "自动暂停：$reason")
     }

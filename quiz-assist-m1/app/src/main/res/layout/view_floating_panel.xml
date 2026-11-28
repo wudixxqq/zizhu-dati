@@ -1,67 +1,138 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  M4 悬浮面板（UI 规范：docs/ui-mockup-floating-panel.html）
+  横向根容器：左列 = 状态/统计/异常提示区；右列 = 开始→暂停→停止 垂直竖排。
+-->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:background="#E6202124"
-    android:orientation="vertical"
+    android:orientation="horizontal"
     android:padding="10dp">
 
-    <TextView
-        android:id="@+id/float_status"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/state_idle"
-        android:textColor="#FFFFFF"
-        android:textSize="13sp"
-        android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/float_stats"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:maxLines="3"
-        android:textColor="#CCCCCC"
-        android:textSize="11sp" />
-
+    <!-- 左列：宽度由「每个 TextView 的 maxWidth + 运行时按屏宽动态收紧」双重封顶
+         （LinearLayout 的 android:maxWidth 不生效——长题干把按钮挤出屏幕的根因） -->
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal">
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/float_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:maxWidth="240dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text="@string/state_idle"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/float_stats"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:maxWidth="240dp"
+            android:maxLines="3"
+            android:ellipsize="end"
+            android:textColor="#CCCCCC"
+            android:textSize="11sp" />
+
+        <!-- 异常提示区：仅「题干已识别但答案无法确认 / 答案区域交互异常」时可见，附声音提示 -->
+        <LinearLayout
+            android:id="@+id/float_alert"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_float_alert"
+            android:orientation="vertical"
+            android:padding="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="⚠ 需人工处理"
+                android:textColor="#FF9500"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/float_alert_stem"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:maxWidth="240dp"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:textColor="#FFD479"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/float_alert_answer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:maxWidth="240dp"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:textColor="#7CD97C"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/float_alert_reason"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:maxWidth="240dp"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:textColor="#F4896B"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 功能区：右侧从上到下 开始 / 暂停 / 停止 -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:orientation="vertical">
 
         <Button
             android:id="@+id/float_start"
-            android:layout_width="wrap_content"
+            android:layout_width="74dp"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_marginBottom="8dp"
             android:minWidth="0dp"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
             android:text="@string/btn_start"
             android:textSize="12sp" />
 
         <Button
             android:id="@+id/float_pause"
-            android:layout_width="wrap_content"
+            android:layout_width="74dp"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_marginBottom="8dp"
             android:minWidth="0dp"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
             android:text="@string/btn_pause"
             android:textSize="12sp" />
 
         <Button
             android:id="@+id/float_stop"
-            android:layout_width="wrap_content"
+            android:layout_width="74dp"
             android:layout_height="wrap_content"
             android:minWidth="0dp"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
             android:text="@string/btn_stop"
             android:textSize="12sp" />
-
     </LinearLayout>
 
 </LinearLayout>

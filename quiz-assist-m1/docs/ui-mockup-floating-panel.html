@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>悬浮面板 UI 设计样本 — 异常提示 + 右侧竖排按钮</title>
+<style>
+  :root{
+    --panel-bg:rgba(32,33,36,.90);       /* #E6202124 */
+    --txt-main:#FFFFFF; --txt-sub:#CCCCCC; --txt-dim:#9AA0A6;
+    --btn-bg:#DADCE0; --btn-txt:#202124;
+    --alert-accent:#FF9500; --alert-border:rgba(255,149,0,.65);
+    --answer:#7CD97C; --stem:#FFD479;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:"Segoe UI","Microsoft YaHei",Roboto,sans-serif;background:#101114;color:#E8EAED;padding:28px 34px 60px}
+  h1{font-size:20px;margin-bottom:4px}
+  .meta{color:var(--txt-dim);font-size:12px;margin-bottom:26px}
+  .grid{display:flex;gap:34px;flex-wrap:wrap;align-items:flex-start}
+  .col{min-width:340px}
+  .cap{font-size:13px;color:#A8C7FA;margin-bottom:10px;font-weight:600}
+  /* ============ 面板本体 ============ */
+  .panel{background:var(--panel-bg);border-radius:12px;padding:12px;display:inline-flex;gap:10px;
+         box-shadow:0 6px 24px rgba(0,0,0,.5);max-width:100%}
+  .left{display:flex;flex-direction:column;gap:5px;min-width:230px;max-width:330px}
+  .status{font-size:13px;font-weight:700;color:var(--txt-main)}
+  .status .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
+  .run .dot{background:#4CAF50} .pause .dot{background:var(--alert-accent)}
+  .stats{font-size:11px;color:var(--txt-sub);line-height:1.45}
+  /* 异常提示块（仅异常时出现） */
+  .alert{margin-top:3px;border:1.5px solid var(--alert-border);border-radius:9px;
+         background:rgba(255,149,0,.10);padding:8px 10px;font-size:12px;line-height:1.55;position:relative}
+  .alert .bell{font-size:13px;margin-right:4px}
+  .alert .tag{position:absolute;top:-9px;left:8px;background:var(--alert-accent);color:#1b1b1b;
+              font-size:10px;font-weight:700;border-radius:6px;padding:1px 7px}
+  .alert .row{display:flex;gap:6px}
+  .alert .k{color:var(--txt-dim);flex:none}
+  .alert .stem{color:var(--stem)}
+  .alert .ans{color:var(--answer);font-weight:700}
+  .alert .trunc{color:var(--alert-accent);font-weight:700}
+  .alert .why{color:#F4896B;font-size:11px;margin-top:2px}
+  /* 右侧竖排按钮区 */
+  .right{display:flex;flex-direction:column;gap:8px;justify-content:flex-start}
+  .btn{background:var(--btn-bg);color:var(--btn-txt);border:none;border-radius:8px;
+       font-size:12px;padding:9px 0;width:74px;text-align:center;font-weight:600;
+       box-shadow:0 1px 3px rgba(0,0,0,.35)}
+  .btn.resume{background:#8AB4F8}
+  /* ============ 规格标注 ============ */
+  .spec{margin-top:34px;border-collapse:collapse;font-size:12.5px;width:100%;max-width:980px}
+  .spec th,.spec td{border:1px solid #333;padding:8px 11px;text-align:left;vertical-align:top;line-height:1.6}
+  .spec th{background:#1C1E22;color:#A8C7FA;white-space:nowrap}
+  .spec code{background:#1C1E22;padding:1px 6px;border-radius:5px;font-size:12px;color:#F0D6A8}
+  .note{margin-top:18px;font-size:12px;color:var(--txt-dim);line-height:1.8;max-width:980px}
+  .arrow{color:var(--alert-accent)}
+</style>
+</head>
+<body>
+
+<h1>悬浮面板 UI 设计样本</h1>
+<div class="meta">quiz-assist · M4 面板改版提案 —— ① 异常声音提示 + 题干/答案展示区　② 按钮区移至右侧竖排　（待确认后开发）</div>
+
+<div class="grid">
+
+  <!-- ============ 状态一：正常运行 ============ -->
+  <div class="col">
+    <div class="cap">状态① 正常运行（无异常 → 不显示提示区，面板保持紧凑）</div>
+    <div class="panel">
+      <div class="left">
+        <div class="status run"><span class="dot"></span>匹配中</div>
+        <div class="stats">总题 53｜已答 52｜跳过 0｜歧义 1｜匹配率 98%<br>27.《企业安全生产应急管理九条规定》规定必须…</div>
+      </div>
+      <div class="right">
+        <button class="btn">开始</button>
+        <button class="btn">暂停</button>
+        <button class="btn">停止</button>
+      </div>
+    </div>
+    <div class="note">状态行 = 现有流程状态（识别中/匹配中/点击选项/翻页中…）。<br>统计行下新增一行「当前题干预览」（同样 30 字截断），运行时无提示框。</div>
+  </div>
+
+  <!-- ============ 状态二：异常提示（核心新增） ============ -->
+  <div class="col">
+    <div class="cap">状态② 异常提示（声音 🔔×3 + 橙色提示区：题干 + 答案）</div>
+    <div class="panel">
+      <div class="left">
+        <div class="status pause"><span class="dot"></span>已暂停</div>
+        <div class="stats">总题 53｜已答 52｜跳过 0｜歧义 1｜匹配率 98%</div>
+        <div class="alert">
+          <span class="tag">需人工</span>
+          <div class="row"><span class="k">题干：</span><span class="stem">28.构成（）级重大危险源危险化学品罐区各储罐进、出液相<em class="trunc">…（截，共47字）</em></span></div>
+          <div class="row"><span class="k">答案：</span><span class="ans">一、二　（C）</span></div>
+          <div class="why">原因：屏幕未找到答案文字（选项识别为「1」）</div>
+        </div>
+      </div>
+      <div class="right">
+        <button class="btn resume">继续</button>
+        <button class="btn">暂停</button>
+        <button class="btn">停止</button>
+      </div>
+    </div>
+    <div class="note">答案 = 题库文字答案（多选以「/」分隔）+ 推断出的屏幕字母；<br>「原因」行复用现有 PAUSE 文案首句，便于对照屏幕处理。</div>
+  </div>
+
+  <!-- ============ 状态三：点击交互异常 ============ -->
+  <div class="col">
+    <div class="cap">状态③ 答案区域无法点击（派发失败/点击未生效）</div>
+    <div class="panel">
+      <div class="left">
+        <div class="status pause"><span class="dot"></span>已暂停</div>
+        <div class="stats">总题 53｜已答 52｜跳过 0｜歧义 1｜匹配率 98%</div>
+        <div class="alert">
+          <span class="tag">需人工</span>
+          <div class="row"><span class="k">题干：</span><span class="stem">90.以下哪些关于特殊作业的条款，属于《化工和危险化学品<em class="trunc">…（截，共52字）</em></span></div>
+          <div class="row"><span class="k">答案：</span><span class="ans">受限空间作业未连续监测…/动火作业…气体分析/…升级管理/…视频监控（ABCD）</span></div>
+          <div class="why">原因：点击错位，非目标选项被选中 idx=4「题」</div>
+        </div>
+      </div>
+      <div class="right">
+        <button class="btn resume">继续</button>
+        <button class="btn">暂停</button>
+        <button class="btn">停止</button>
+      </div>
+    </div>
+    <div class="note">多选题答案过长时每条截 12 字，保持 ≤3 行；<br>提示区最大高度约 5 行，超出滚动改为省略。</div>
+  </div>
+</div>
+
+<!-- ============ 规格表 ============ -->
+<table class="spec">
+  <tr><th>项</th><th>规格</th></tr>
+  <tr>
+    <td>声音触发条件</td>
+    <td>① 仅识别到题干但答案无法确认：PAUSE（屏幕未找到答案文字 / 答案命中多个选项 / 题干歧义 / 题库未收录 SKIP）与 NoQuestion 停滞 8 轮；<br>② 答案区域交互异常：选项点击派发失败、点击后选中校验不通过（错位/未选中）。<br>实现：<code>ToneGenerator(ALOG_NOTIFICATION)</code> 双短 beep ×3，约 600ms；静音跟随系统媒体音量，无需权限。</td>
+  </tr>
+  <tr>
+    <td>提示区显示条件</td>
+    <td>上述异常发生时出现并保留；恢复运行（点「开始/继续」）后隐藏。正常运行不占空间。</td>
+  </tr>
+  <tr>
+    <td>题干截断</td>
+    <td><code>stem.take(50)</code>，&gt;50 字追加「…」；题号前缀（如「28.」）保留计数。<br>布局防线：左列每个 TextView 独立 <code>maxWidth</code>（LinearLayout 的 maxWidth 不生效，为按钮被挤出屏幕的根因）+ 运行时按屏宽动态收紧 = 屏宽−140dp，按钮区任何分辨率下完整可见。</td>
+  </tr>
+  <tr>
+    <td>答案展示</td>
+    <td>题库 <code>answerTexts</code> 原文（多选「/」分隔，单条 &gt;12 字截断加「…」），并附屏幕推断字母（如「（C）」「（ABCD）」）。</td>
+  </tr>
+  <tr>
+    <td>布局改动</td>
+    <td>根容器 <code>LinearLayout</code> 由 vertical 改为 <b>horizontal</b>：左列 = 状态/统计/提示区（wrap，最大宽 330dp）；右列 = 三按钮 <b>vertical 从上到下：开始→暂停→停止</b>（按钮固定宽 74dp）。暂停态首按钮文字切「继续」（沿用现有逻辑）。</td>
+  </tr>
+  <tr>
+    <td>连带影响</td>
+    <td>面板变矮变宽 → OCR 悬浮窗遮罩 <code>PanelMask</code> 边界为实时上报，自动适配；<code>boundsRefresher</code> 首定位右下角逻辑不变。</td>
+  </tr>
+</table>
+
+<div class="note">
+  <span class="arrow">▶</span> 确认本样本（或提出调整：颜色/字号/提示区行数/按钮宽度/声音次数等）后，即按此规范改造
+  <code>view_floating_panel.xml</code> + <code>FloatingPanel.kt</code>，并在 <code>QuizFlowController</code> 异常分支接入声音与提示数据链路。
+</div>
+
+</body>
+</html>

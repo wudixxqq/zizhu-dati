@@ -75,7 +75,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                 }
                 return FlowDecision.Pause(
                     "题干命中 ${candidates.size} 道相似题目，无法唯一确定（请对照屏幕判断后手动作答）",
-                    detail
+                    detail, stem = snapshot.stem
                 )
             }
         } else {
@@ -116,13 +116,20 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                 else -> "答案匹配不完整"
             }
             val detail = screenMatch.unmatchedAnswers + screenMatch.matches.map { "idx=${it.optionIndex} ${it.answerText}" }
-            return FlowDecision.Pause(reason, detail)
+            // 提示区数据：题干 + 题库答案（字母推断不出来就不给，避免误导）
+            return FlowDecision.Pause(
+                reason, detail,
+                stem = snapshot.stem, answerTexts = question.answerTexts
+            )
         }
 
         return FlowDecision.Click(
             indices = screenMatch.optionIndices,
             stem = question.stem,
-            score = match.score
+            score = match.score,
+            answerTexts = question.answerTexts,
+            letters = screenMatch.optionIndices
+                .mapNotNull { snapshot.options.getOrNull(it)?.label }.joinToString("")
         )
     }
 }

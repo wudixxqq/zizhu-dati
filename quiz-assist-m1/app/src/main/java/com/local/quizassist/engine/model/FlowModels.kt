@@ -42,12 +42,21 @@ data class ScreenSnapshot(
  * M2 只产出决策，具体点击动作由 Android 层的点击引擎执行。
  */
 sealed class FlowDecision {
-    /** 命中：需要点击这些屏幕选项下标 */
-    data class Click(val indices: List<Int>, val stem: String, val score: Double) : FlowDecision()
+    /**
+     * 命中：需要点击这些屏幕选项下标。
+     * answerTexts/letters 供悬浮窗异常提示展示（点选失败时用户能直接看到该选什么）。
+     */
+    data class Click(
+        val indices: List<Int>, val stem: String, val score: Double,
+        val answerTexts: List<String> = emptyList(), val letters: String = ""
+    ) : FlowDecision()
     /** 题库未收录：不知道答案 → 暂停等人工，**不自动翻页**（否则会不作答直接跳题） */
     object Skip : FlowDecision()
-    /** 歧义/缺失：暂停等待人工，不猜测 */
-    data class Pause(val reason: String, val detail: List<String>) : FlowDecision()
+    /** 歧义/缺失：暂停等待人工，不猜测。stem/answerTexts/letters 供悬浮窗提示区展示 */
+    data class Pause(
+        val reason: String, val detail: List<String>,
+        val stem: String = "", val answerTexts: List<String> = emptyList(), val letters: String = ""
+    ) : FlowDecision()
     /** 检测到提交试卷页：停止，代码层面禁止点击提交 */
     object StopAtSubmit : FlowDecision()
     /** 未解析出题目结构（可能页面未就绪） */

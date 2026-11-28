@@ -57,6 +57,11 @@ class PracticeSession(private val context: Context) {
     var lastError: String? = null
         private set
 
+    /** 最近一次统计快照：暂停/等待等展示路径必须沿用真实统计，
+     *  旧实现传 QuizStats() 空对象 → 面板「总题0|已答0」清零（真机 12:07/12:11 对照实锤） */
+    @Volatile
+    private var lastStats: QuizStats = QuizStats()
+
     /** 悬浮窗回调 */
     private val panelCallbacks = object : FloatingPanel.Callbacks {
         override fun onStart() = startPractice()
@@ -73,11 +78,20 @@ class PracticeSession(private val context: Context) {
         }
 
         override fun onProgress(stats: QuizStats, currentStem: String) {
-            panel?.updateStats(stats, currentStem)
+            lastStats = stats
+            // 运行态第二行 = 当前题干预览（30 字截断，与异常提示区同规格）
+            panel?.updateStats(stats, AlertText.stem(currentStem))
         }
 
         override fun onPause(reason: String) {
-            panel?.updateStats(QuizStats(), reason)
+            panel?.updateStats(lastStats, reason)
+            // 所有「自动暂停」都经过本回调（含未确认选中/歧义/未收录/停滞/翻页失败/连续失败/小窗）
+            // → 统一触发 8 秒提示音；8 秒窗口内的重复触发由播放器去重
+            panel?.playAlertTone()
+        }
+
+        override fun onAlert(stem: String, answers: List<String>, letters: String, reason: String) {
+            panel?.showAlert(stem, answers, letters, reason)
         }
 
         override fun onUnmatched(stem: String) {
@@ -93,12 +107,12 @@ class PracticeSession(private val context: Context) {
 
         override fun onWaitingForTarget(foregroundPackage: String) {
             // 用户还没切到小程序——明确提示，不静默等待
-            panel?.updateStats(QuizStats(), "等待切换到微信小程序页面（当前：$foregroundPackage）")
+            panel?.updateStats(lastStats, "等待切换到微信小程序页面（当前：$foregroundPackage）")
             updatePanelState(FlowState.WAITING_TARGET)
         }
 
         override fun onTargetEntered() {
-            panel?.updateStats(QuizStats(), "已进入小程序，开始答题")
+            panel?.updateStats(lastStats, "已进入小程序，开始答题")
             updatePanelState(FlowState.CAPTURING)
         }
     }
@@ -114,18 +128,21 @@ class PracticeSession(private val context: Context) {
         if (a11y == null || !a11y.isReady.get()) {
             RunLog.e("无障碍服务未开启或未连接，无法开始练习（instance=${a11y != null}, ready=${a11y?.isReady?.get()}）")
             lastError = "无障碍服务未开启或未连接"
-            panel?.updateStats(QuizStats(), lastError!!)
+            panel?.updateStats(lastStats, lastError!!)
+            panel?.playAlertTone()
             return
         }
         service = a11y
         lastError = null
+        lastStats = QuizStats()   // 新一轮练习从零开始计
 
         val captureCoordinator = CaptureCoordinator(
             a11y,
             listener = object : CaptureCoordinator.FatalErrorListener {
                 override fun onFatalError(message: String) {
                     lastError = message
-                    panel?.updateStats(QuizStats(), message)
+                    panel?.updateStats(lastStats, message)
+                    panel?.playAlertTone()   // 致命错误（如截屏不可用）同样出声
                 }
             }
         ).also { capture = it }

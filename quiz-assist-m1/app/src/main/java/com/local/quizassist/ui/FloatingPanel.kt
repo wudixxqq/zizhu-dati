@@ -43,6 +43,10 @@ class FloatingPanel(
     private var statsText: TextView? = null
     private var startButton: Button? = null
     private var pauseButton: Button? = null
+    private var alertBox: View? = null
+    private var alertStem: TextView? = null
+    private var alertAnswer: TextView? = null
+    private var alertReason: TextView? = null
 
     private var layoutParams: WindowManager.LayoutParams? = null
 
@@ -100,6 +104,18 @@ class FloatingPanel(
         statsText = view.findViewById(R.id.float_stats)
         startButton = view.findViewById(R.id.float_start)
         pauseButton = view.findViewById(R.id.float_pause)
+        alertBox = view.findViewById(R.id.float_alert)
+        alertStem = view.findViewById(R.id.float_alert_stem)
+        alertAnswer = view.findViewById(R.id.float_alert_answer)
+        alertReason = view.findViewById(R.id.float_alert_reason)
+
+        // 分辨率适配：左列文本上限 = 屏宽 - 按钮区(74dp) - 间隔/内边距(≈46dp)，窄屏动态收紧，
+        // 保证右侧「开始/暂停/停止」在任何设备上都完整可见、可点击（长题干挤出屏幕的兜底防线）。
+        val dm = context.resources.displayMetrics
+        val textMaxDp = (dm.widthPixels / dm.density - 140f).coerceAtLeast(100f)
+        val textMaxPx = (textMaxDp * dm.density).toInt()
+        listOf(statusText, statsText, alertStem, alertAnswer, alertReason)
+            .forEach { it?.maxWidth = textMaxPx }
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -171,6 +187,7 @@ class FloatingPanel(
 
     fun hide() {
         handler.removeCallbacks(boundsRefresher)
+        stopAlertTone()
         rootView?.let { runCatching { windowManager.removeView(it) } }
         rootView = null
         PanelMask.activeBounds = null
@@ -196,6 +213,71 @@ class FloatingPanel(
             } else {
                 context.getString(R.string.btn_pause)
             }
+            // 恢复运行（非暂停态）→ 异常提示区自动收起
+            if (state != FlowState.PAUSED) alertBox?.visibility = View.GONE
+        }
+    }
+
+    /**
+     * 异常提示：声音（双短 beep ×3）+ 提示区展示题干/答案/原因。
+     * 触发方 = QuizFlowController.onAlert（答案无法确认 / 答案区域交互异常 / 停滞）。
+     */
+    fun showAlert(stem: String, answers: List<String>, letters: String, reason: String) {
+        handler.post {
+            alertStem?.text = "题干：${AlertText.stem(stem)}"
+            alertAnswer?.text = "答案：" +
+                (AlertText.answers(answers, letters) ?: "未知（题库未收录）")
+            alertReason?.text = "原因：${reason.take(60)}"
+            alertBox?.visibility = View.VISIBLE
+        }
+    }
+
+    /** 提示音总时长：固定 8 秒（间隔 420ms 的循环 beep） */
+    private val alertToneMs = 8_000L
+
+    /** 播放中标志：8 秒窗口内的重复触发一律忽略（防叠放/防打断），播完自动复位 */
+    @Volatile
+    private var tonePlaying = false
+    private var toneGen: android.media.ToneGenerator? = null
+
+    /**
+     * 异常/暂停提示音：固定 8 秒，走系统媒体音量，无需额外权限。
+     * 触发口（PracticeSession）：所有自动暂停 onPause、致命错误 onFatalError、启动失败。
+     * 稳定性：主线程 Handler 驱动（拖动面板不中断）；播放期间重复触发被去重；
+     * hide() 时立即停止并释放，不留残音。
+     */
+    fun playAlertTone() {
+        handler.post {
+            if (tonePlaying) return@post
+            val tone = runCatching {
+                android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 90)
+            }.getOrNull() ?: return@post
+            toneGen = tone
+            tonePlaying = true
+            val endAt = android.os.SystemClock.elapsedRealtime() + alertToneMs
+            val tick = object : Runnable {
+                override fun run() {
+                    if (!tonePlaying) return
+                    if (android.os.SystemClock.elapsedRealtime() >= endAt) {
+                        tonePlaying = false
+                        runCatching { tone.release() }
+                        toneGen = null
+                        return
+                    }
+                    runCatching { tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 180) }
+                    handler.postDelayed(this, 420)
+                }
+            }
+            handler.post(tick)
+        }
+    }
+
+    /** 面板隐藏：立刻终止播放并释放音频资源 */
+    private fun stopAlertTone() {
+        handler.post {
+            tonePlaying = false
+            runCatching { toneGen?.release() }
+            toneGen = null
         }
     }
 
