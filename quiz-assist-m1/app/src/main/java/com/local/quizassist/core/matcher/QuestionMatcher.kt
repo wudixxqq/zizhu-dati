@@ -45,9 +45,9 @@ class QuestionMatcher(
     private val exactIndex: Map<String, Question> = indexed.toMap()
 
     /** 对给定题干打分，返回两个通道的候选（均按分数降序） */
-    private fun score(normalized: String): Scores {
+    private fun score(normalized: String, pool: List<Pair<String, Question>> = indexed): Scores {
         val containing = mutableListOf<Candidate>()
-        val fullList = indexed.map { (s, q) ->
+        val fullList = pool.map { (s, q) ->
             val lcs = Similarity.lcsLength(normalized, s)
             val full = lcs.toDouble() / maxOf(normalized.length, s.length)
             // 双向覆盖率：OCR 题干可能只截到首行（比题库短），
@@ -66,12 +66,28 @@ class QuestionMatcher(
         )
     }
 
-    fun match(ocrStem: String): MatchResult? {
+    /**
+     * @param preferType P2（docs/judge-ambiguity-investigation.md 修复3）：优先只在同题型内匹配
+     * （判断题屏幕不再命中共享法规长名称的单选题）。**安全回退**：同题型内无匹配
+     * 时仍回到全量匹配——题型推断错误绝不导致漏题。
+     */
+    fun match(ocrStem: String, preferType: com.local.quizassist.core.model.QuestionType? = null): MatchResult? {
         val n = TextNormalizer.normalize(ocrStem)
         if (n.isEmpty()) return null
         exactIndex[n]?.let { return MatchResult(it, 1.0, byExact = true) }
 
-        val scores = score(n)
+        if (preferType != null) {
+            val sameType = indexed.filter { it.second.type == preferType }
+            if (sameType.isNotEmpty()) {
+                matchOn(n, sameType)?.let { return it }
+                // 同题型无果 → 回退全量（题型误判不漏题）
+            }
+        }
+        return matchOn(n, indexed)
+    }
+
+    private fun matchOn(n: String, pool: List<Pair<String, Question>>): MatchResult? {
+        val scores = score(n, pool)
         // 多道题都完整包含 OCR 题干 → 仅凭这段文字无法区分，任何通道都必须判歧义
         val multiContaining = scores.containing.size >= 2
 
@@ -97,18 +113,19 @@ class QuestionMatcher(
         return null
     }
 
-    /**
-     * 返回最相近的候选题目（用于歧义时把相似题干展示给用户判断）。
-     *
-     * 优先使用「完整包含」通道（OCR 只取到题干首行时该通道才有意义），
-     * 否则使用完整相似度通道。
-     */
-    fun matchCandidates(ocrStem: String, limit: Int = 3): List<MatchResult> {
+    /** 返回最相近的候选题目（用于歧义时把相似题干展示给用户判断）。 */
+    fun matchCandidates(
+        ocrStem: String, limit: Int = 3,
+        preferType: com.local.quizassist.core.model.QuestionType? = null
+    ): List<MatchResult> {
         val n = TextNormalizer.normalize(ocrStem)
         if (n.isEmpty()) return emptyList()
         exactIndex[n]?.let { return listOf(MatchResult(it, 1.0, byExact = true)) }
 
-        val scores = score(n)
+        val pool = if (preferType != null) {
+            indexed.filter { it.second.type == preferType }.ifEmpty { indexed }
+        } else indexed
+        val scores = score(n, pool)
         val picked = if (scores.containing.size >= 2) {
             scores.containing
         } else {

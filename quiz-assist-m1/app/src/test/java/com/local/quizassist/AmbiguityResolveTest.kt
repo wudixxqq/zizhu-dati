@@ -8,6 +8,7 @@ import com.local.quizassist.engine.MatchDecider
 import com.local.quizassist.engine.model.FlowDecision
 import com.local.quizassist.engine.model.ScreenSnapshot
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -71,8 +72,10 @@ class AmbiguityResolveTest {
     }
 
     @Test
-    fun `多条候选都能对上时仍暂停`() {
-        // 两个候选答案都是「对」，屏幕选项里有「对」→ 仍有歧义 → 暂停
+    fun `多条候选都能对上且答案一致时按共识作答`() {
+        // P1 行为变更（docs/judge-ambiguity-investigation.md 修复2）：
+        // 两个候选答案都是「对」，屏幕 [对,错]——无论正题是哪道点击目标相同，
+        // 歧义不影响作答 → 按共识直接点击，不再无谓暂停。
         val bank2 = listOf(
             q("某某规定安全生产管理的第一责任人是（ ）", "A", "对", "错"),
             q("某某规定安全生产管理的第二责任人是（ ）", "A", "对", "错")
@@ -88,7 +91,109 @@ class AmbiguityResolveTest {
             hasNextButton = true,
             isSubmitScreen = false
         )
-        assertTrue(decider2.decide(snap) is FlowDecision.Pause)
+        val d = decider2.decide(snap)
+        assertTrue("答案共识 → 应直接点击，实际=$d", d is FlowDecision.Click)
+        assertEquals(listOf(0), (d as FlowDecision.Click).indices)
+    }
+
+    @Test
+    fun `真机q69-同前缀判断题族答案共识不再PAUSE`() {
+        // 真机 10:32:30：截断题干命中 3 道「涉及重点监管的危险化工工艺生产装置…」判断题，
+        // 答案全部「对」→ 共识点击「正确」
+        fun judge(stem: String) = Question(
+            QuestionType.JUDGE, stem,
+            listOf(BankOption('A', "正确"), BankOption('B', "错误")), "A", listOf("对")
+        )
+        val bank = listOf(
+            judge("涉及重点监管的危险化工工艺生产装置、构成重大危险源的生产装置或储存设施的安全联锁摘除未履行审批手续或不符合国家有关标准要求的，应判定为重大事故隐患"),
+            judge("涉及重点监管的危险化工工艺生产装置未实现紧急停车功能；紧急停车系统未投入使用或功能失效，属于重大事故隐患判定情形"),
+            judge("涉及重点监管的危险化工工艺生产装置、构成重大危险源的生产装置或储存设施未实现自动化控制；装备的自动化控制功能缺失，应判定为重大事故隐患")
+        )
+        val decider = MatchDecider(QuestionMatcher(bank))
+        val snap = ScreenSnapshot(
+            stem = "69.涉及重点监管的危险化工工艺生产装置、构成",
+            type = QuestionType.JUDGE,
+            options = listOf(
+                com.local.quizassist.engine.model.ScreenOption(0, "正确"),
+                com.local.quizassist.engine.model.ScreenOption(1, "错误")
+            ),
+            hasNextButton = true,
+            isSubmitScreen = false
+        )
+        val d = decider.decide(snap)
+        assertTrue("3 候选答案全「对」→ 共识点击，实际=$d", d is FlowDecision.Click)
+        assertEquals(listOf(0), (d as FlowDecision.Click).indices)
+    }
+
+    @Test
+    fun `真机q87-判断题同义词命中唯一最大消歧`() {
+        // 真机场景（10:41:21）：截断的判断题题干同时覆盖正题(JUDGE,答案=对)与
+        // 施行日期单选题(答案=2026.9.30)；屏幕选项[正确,错误]。
+        // P0 前：hits 用简单包含，「对」⊄「正确」→ 两候选命中都 0 → PAUSE；
+        // P0 后：hits 复用 ScreenOptionMatcher（对→正确 同义映射）→ 正题1、日期题0 → 唯一最大 → CLICK
+        val bank = listOf(
+            Question(
+                QuestionType.JUDGE,
+                "液氨充装未使用万向管道充装系统，属于《化工和危险化学品生产经营企业重大生产安全事故隐患判定准则》中规定的重大事故隐患判定情形",
+                listOf(BankOption('A', "正确"), BankOption('B', "错误")), "A", listOf("对")
+            ),
+            Question(
+                QuestionType.SINGLE,
+                "液氨充装未使用万向管道充装系统，属于《化工和危险化学品生产经营企业重大生产安全事故隐患判定标准》",
+                listOf(BankOption('A', "2025.1.1"), BankOption('B', "2026.9.30")), "B", listOf("2026.9.30")
+            )
+        )
+        val decider = MatchDecider(QuestionMatcher(bank))
+        val snap = ScreenSnapshot(
+            stem = "87.液氨充装未使用万向管道充装系统，属于《化工和危险化学品生产经营企业重大生产安全事故隐患",
+            type = QuestionType.JUDGE,
+            options = listOf(
+                com.local.quizassist.engine.model.ScreenOption(0, "正确"),
+                com.local.quizassist.engine.model.ScreenOption(1, "错误")
+            ),
+            hasNextButton = true,
+            isSubmitScreen = false
+        )
+        val d = decider.decide(snap)
+        assertTrue("判断题同义词应使正题唯一命中，实际=$d", d is FlowDecision.Click)
+        assertEquals("应点「正确」", listOf(0), (d as FlowDecision.Click).indices)
+    }
+
+    @Test
+    fun `P2题型过滤-判断题候选不再混入单选题且无需消歧`() {
+        val bank = listOf(
+            Question(
+                QuestionType.JUDGE,
+                "液氨充装未使用万向管道充装系统，属于《化工和危险化学品生产经营企业重大生产安全事故隐患判定准则》中规定的重大事故隐患判定情形",
+                emptyList(), "A", listOf("对")
+            ),
+            Question(
+                QuestionType.SINGLE,
+                "液氨充装未使用万向管道充装系统，属于《化工和危险化学品生产经营企业重大生产安全事故隐患判定标准》",
+                listOf(BankOption('A', "2025.1.1"), BankOption('B', "2026.9.30")), "B", listOf("2026.9.30")
+            )
+        )
+        val m = QuestionMatcher(bank)
+        val r = m.match(
+            "87.液氨充装未使用万向管道充装系统，属于《化工和危险化学品生产经营企业重大生产安全事故隐患",
+            QuestionType.JUDGE
+        )!!
+        assertEquals("候选应只剩判断题", QuestionType.JUDGE, r.question.type)
+        assertFalse("同题型唯一包含 → 不再判歧义", r.ambiguous)
+    }
+
+    @Test
+    fun `P2题型过滤安全回退-题型误判不漏题`() {
+        // 正题实为 SINGLE，屏幕题型被误推断为 JUDGE：
+        // 同题型池无匹配 → 必须回退全量并命中正题，绝不返回 null
+        val single = Question(
+            QuestionType.SINGLE,
+            "特种设备使用单位应当对其使用的特种设备进行经常性维护保养和定期自行检查，并作出记录。（ ）",
+            listOf(BankOption('A', "对"), BankOption('B', "错")), "A", listOf("对")
+        )
+        val m = QuestionMatcher(listOf(single))
+        val r = m.match("99.特种设备使用单位应当对其使用的特种设备进行经常性维护保养和定期自行检查", QuestionType.JUDGE)
+        assertTrue("应通过回退命中 SINGLE 正题", r != null && r.question.type == QuestionType.SINGLE)
     }
 
     // ---------- 方案A：命中数唯一最大消歧（真机 q48 场景复算） ----------

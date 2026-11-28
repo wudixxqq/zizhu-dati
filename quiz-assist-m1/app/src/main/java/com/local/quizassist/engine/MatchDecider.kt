@@ -22,7 +22,8 @@ class MatchDecider(private val matcher: QuestionMatcher) {
         if (snapshot.isSubmitScreen) return FlowDecision.StopAtSubmit
         if (snapshot.stem.isBlank() || snapshot.options.isEmpty()) return FlowDecision.NoQuestion
 
-        val match = matcher.match(snapshot.stem)
+        // P2：按屏幕题型优先过滤候选（判断题屏不再命中共享法规名称的单选题），带安全回退
+        val match = matcher.match(snapshot.stem, snapshot.type)
             ?: return FlowDecision.Skip
 
         // 命中多道难以区分的题目
@@ -30,26 +31,36 @@ class MatchDecider(private val matcher: QuestionMatcher) {
             // 消歧时取**全量**候选（首行相同的一批题覆盖率都是 1.00，正题可能排在很后面，
             // 真机实测同首行可达数十道）；屏幕选项是强过滤条件，全量过滤不会误判。
             // 展示给用户时仍只列前 3 条。
-            val candidates = matcher.matchCandidates(snapshot.stem, limit = Int.MAX_VALUE)
+            val candidates = matcher.matchCandidates(snapshot.stem, limit = Int.MAX_VALUE, preferType = snapshot.type)
 
-            // 安全消歧（方案A，docs/ambiguous-hit5-investigation.md）：屏幕选项是硬证据，
-            // 但「任意一条答案命中」判据过宽——真机 q48：正题（电梯）3/3 全中，
-            // 同模板的「场(厂)内专用机动车辆」因共用「检验结论为不合格」条目偶然命中 1 条，
-            // 两者都算 resolvable → 误判无法消歧而 PAUSE。
-            // 升级为「命中数唯一最大」：
-            //  - 唯一最大且 ≥2 条：正题答案全部在场、模板题只能碰通用条目 → 按它作答；
-            //  - 唯一命中 1 条（其余 0）：保留原行为（单答案题的既有消歧场景）；
-            //  - 并列最大：证据强度相同，仍 PAUSE（绝不猜测）。
-            val screenNorm = snapshot.optionTexts.map { TextNormalizer.normalizeOption(it) }.filter { it.isNotEmpty() }
-            val hits = candidates.map { c ->
-                c.question.answerTexts.count { a ->
-                    val n = TextNormalizer.normalizeOption(a)
-                    n.isNotEmpty() && screenNorm.any { s -> s.contains(n) || n.contains(s) }
-                }
+            // 安全消歧（方案A + P0 修复，docs/judge-ambiguity-investigation.md）：
+            // 命中数**复用主路径 ScreenOptionMatcher 语义**——判断题同义词（对→正确/√/是）、
+            // 模糊兜底、乱序兼容全部一致。旧实现用「简单包含」比对，判断题答案「对」
+            // 永远无法包含于屏幕「正确」→ 候选命中恒 0 → 消歧必然失败（真机 q87/q69 根因）。
+            val matchResults = candidates.map { c ->
+                ScreenOptionMatcher.match(
+                    type = c.question.type,
+                    answerTexts = c.question.answerTexts,
+                    screenOptions = snapshot.optionTexts
+                )
             }
+            val hits = matchResults.map { it.matches.size }
             val maxHit = hits.maxOrNull() ?: 0
             val winners = hits.indices.filter { hits[it] == maxHit }
-            if (maxHit >= 1 && winners.size == 1) {
+            // P1 答案共识（真机 q69：3 道同前缀判断题答案全部「对」）：
+            // 候选无法唯一确定，但**每道候选的答案都能完整匹配且点击目标完全相同**——
+            // 无论正题是哪一道，点击结果一致，歧义不影响作答，直接按共识点击（日志如实注明）。
+            val consensus = matchResults.map { it.optionIndices }.distinct()
+            if (candidates.isNotEmpty() && matchResults.all { it.isComplete } &&
+                consensus.size == 1 && consensus.first().isNotEmpty()
+            ) {
+                val chosen = candidates[winners.first().coerceAtLeast(0)]
+                RunLog.i(
+                    "答案共识消歧：${candidates.size} 道候选点击目标完全一致 " +
+                        "(${consensus.first()})，无需确定具体题目，直接作答"
+                )
+                chosen.question
+            } else if (maxHit >= 1 && winners.size == 1) {
                 val chosen = candidates[winners.first()]
                 RunLog.i(
                     "歧义消解：候选「${chosen.question.stem.take(24)}」答案命中 " +

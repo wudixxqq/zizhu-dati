@@ -123,6 +123,24 @@ class StemWrapMergeTest {
     }
 
     @Test
+    fun `P3-四字尾行并入-三字状态词仍挡住`() {
+        // 真机 q87 帧尾行「判定情形」(4字) 必须并入；面板状态词「已暂停」(3字) 不得并入
+        val merged = StemPostProcessor.mergeWrapped(listOf(
+            Pair("87.液氨充装未使用万向管道充装系统，属于《化工和危险化学品", Point(522, 685)),
+            Pair("生产经营企业重大生产安全事故隐患判定准则》中规定的重大事故隐患", Point(531, 742)),
+            Pair("判定情形", Point(143, 799))
+        ))
+        assertEquals(1, merged.size)
+        assertTrue(merged[0].first.endsWith("判定情形"))
+
+        val blocked = StemPostProcessor.mergeWrapped(listOf(
+            Pair("87.某题干未完结的文字", Point(100, 685)),
+            Pair("已暂停", Point(100, 740))   // 3 字状态词
+        ))
+        assertEquals(2, blocked.size)
+    }
+
+    @Test
     fun `占位符断行旧规则保持有效`() {
         val merged = StemPostProcessor.mergeWrapped(listOf(
             Pair("1.在心肺复苏急救中推荐的每次吹气时间为[", Point(100, 300)),

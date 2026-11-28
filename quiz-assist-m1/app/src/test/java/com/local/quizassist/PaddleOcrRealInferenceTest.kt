@@ -15,6 +15,7 @@ import com.local.quizassist.ocr.ppocr.OnnxOrtRunner
 import com.local.quizassist.ocr.ppocr.PpOcrCore
 import com.local.quizassist.ocr.ppocr.RecParams
 import org.junit.AfterClass
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.BeforeClass
@@ -179,6 +180,35 @@ class PaddleOcrRealInferenceTest {
         val lines = recognize(argb, w, h)
         val nextLines = lines.filter { it.text.contains("下一") }
         assertTrue("「下一题」应只来自真实识别行，兜底不重复追加：$nextLines", nextLines.size == 1)
+    }
+
+    @Test
+    fun `E2E-q87帧像素到决策-判断题自动作答`() {
+        // 端到端集成：真机异常帧像素 → OCR → 解析(含续行合并) → 匹配(题型过滤/同义消歧) → 点击决策。
+        // 修复前该帧在真机 PAUSE「命中 2 道相似题目」；修复后应产出 Click「正确」。
+        val (argb, w, h) = fixture("q87_frame.argb.gz")
+        val lines = recognize(argb, w, h, DetParams(limitSideLen = 1280))
+        val snap = OcrScreenParser.parse(lines)
+        assertTrue("应解析出快照", snap != null)
+        println("E2E 题干=${snap!!.stem} 选项=${snap.options.map { it.text }} 题型=${snap.type}")
+        assertTrue("题干应含主语「液氨充装」", snap.stem.contains("液氨充装"))
+
+        val bank = listOf(
+            Question(
+                QuestionType.JUDGE,
+                "液氨充装未使用万向管道充装系统，属于《化工和危险化学品生产经营企业重大生产安全事故隐患判定准则》中规定的重大事故隐患判定情形",
+                listOf(BankOption('A', "正确"), BankOption('B', "错误")), "A", listOf("对")
+            ),
+            Question(
+                QuestionType.SINGLE,
+                "《化工和危险化学品生产经营企业重大生产安全事故隐患判定准则》自（ ）实施",
+                listOf(BankOption('A', "2025.1.1"), BankOption('B', "2026.9.30")), "B", listOf("2026.9.30")
+            )
+        )
+        val d = MatchDecider(QuestionMatcher(bank)).decide(snap)
+        println("E2E 决策 = $d")
+        assertTrue("应产出点击决策（不再 PAUSE），实际=$d", d is FlowDecision.Click)
+        assertEquals("应点「正确」", listOf(0), (d as FlowDecision.Click).indices)
     }
 
     // ---------- 场景 1：常规文本 ----------

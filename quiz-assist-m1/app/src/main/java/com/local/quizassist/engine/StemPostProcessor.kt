@@ -110,9 +110,10 @@ object StemPostProcessor {
         if (letterPrefix.containsMatchIn(line)) return false
         if ("○〇口囗□■●☐☑✓✔".contains(line.first())) return false
         if (line.length <= 3 && line.all { it.isDigit() }) return false
-        // 极短行（如面板按钮「开始/继续/停止」）不是题干续行——真机 PanelMaskTest 踩坑：
-        // 悬浮窗未剔除时按钮行会被链式并入旧题干
-        if (line.length < 5) return false
+        // 极短行不是题干续行——真机踩坑两例：
+        //  ① 悬浮窗按钮「开始/继续/停止」(2字) 与状态词「已暂停」(3字) 不得并入题干；
+        //  ② 但题干尾行「判定情形」(4字) 必须放行（P3，docs/judge-ambiguity-investigation.md 修复4）
+        if (line.length < 4) return false
         // 面板统计行格式（「总题 4｜已答 3｜…」）：｜/| 分隔符只出现在悬浮窗统计，题干正文没有——
         // 面板未被遮罩剔除时防止链式并入（PanelMaskTest 回归）
         if (line.contains("｜") || line.contains("|")) return false
