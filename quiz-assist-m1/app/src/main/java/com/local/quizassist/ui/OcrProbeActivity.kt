@@ -54,7 +54,14 @@ class OcrProbeActivity : AppCompatActivity() {
                         engine.onStageTiming = { stage, ms -> println("[Stage] $stage = ${ms}ms") }
                     }
                     val r = LongArray(3)
-                    val lines = try {
+                    // ROI 取证模式（--es roi "top-bottom"）：只跑选项区放大二次识别，看真实框/文字
+                    val roi = intent.getStringExtra("roi")
+                    val lines: List<com.local.quizassist.engine.OcrScreenParser.OcrLine> = if (roi != null) {
+                        val parts = roi.split("-")
+                        try {
+                            engine.recognizeOptionsRegion(bitmap, parts[0].toInt(), parts[1].toInt())
+                        } finally { engine.close() }
+                    } else try {
                         var t = System.currentTimeMillis()
                         val first = engine.recognizeLines(bitmap)
                         r[0] = System.currentTimeMillis() - t

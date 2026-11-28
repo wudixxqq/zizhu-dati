@@ -70,7 +70,7 @@ object ScreenOptionMatcher {
                 for (t in targets) {
                     val tn = TextNormalizer.normalizeOption(t)
                     if (tn.isEmpty()) continue
-                    val score = pairScore(on, tn)
+                    val score = scorePair(on, tn)
                     if (score > bestScore) {
                         bestScore = score
                         bestIdx = i
@@ -141,6 +141,21 @@ object ScreenOptionMatcher {
         }
     }
 
+    /**
+     * 主打分与「中文数字↔数字等价」取大（真机 q28：超短稀疏选项 rec 把「一、二」误读成
+     * 「1」、「一」误读成「—」；rec 输入高度固定 48px，放大档救不回笔画分辨率，
+     * 在匹配层消化这类形近混淆）。等价仅对纯数字表达式短串生效。
+     */
+    private fun scorePair(on: String, tn: String): Double {
+        var score = pairScore(on, tn)
+        val alt = digitForm(on) to digitForm(tn)
+        if (alt.first != null || alt.second != null) {
+            val s2 = pairScore(alt.first ?: on, alt.second ?: tn)
+            if (s2 > score) score = s2
+        }
+        return score
+    }
+
     /** 单对（归一化选项, 归一化答案）主打分：相等=1.0；包含=0.90+0.1×长度比；其余 LCS 比 */
     private fun pairScore(on: String, tn: String): Double = when {
         on == tn -> EQUAL
@@ -192,7 +207,7 @@ object ScreenOptionMatcher {
                 for (t in targets) {
                     val tn = TextNormalizer.normalizeOption(t)
                     if (tn.isEmpty()) continue
-                    val s = pairScore(on, tn)
+                    val s = scorePair(on, tn)
                     if (s > best) best = s
                 }
                 if (best >= threshold) edges += Edge(ai, oi, best)
@@ -205,6 +220,25 @@ object ScreenOptionMatcher {
             used += e.oi
         }
         return result.toList().takeIf { it.none { m -> m == null } }?.map { it!! }
+    }
+
+    /**
+     * 中文数字 → 阿拉伯数字的等价形式。
+     * 仅当短串（≤6 字符）完全由「数字/一~九/顿号逗号空格」构成时返回转换结果，
+     * 否则返回 null（不参与等价打分）。「十」及以上不进表：题库选项未出现，避免组合歧义。
+     */
+    private val cnDigits = mapOf(
+        '一' to '1', '二' to '2', '三' to '3', '四' to '4', '五' to '5',
+        '六' to '6', '七' to '7', '八' to '8', '九' to '9'
+    )
+    private val numeralExpr = Regex("^[0-9一二三四五六七八九、，,\\s]+$")
+
+    private fun digitForm(s: String): String? {
+        if (s.isEmpty() || s.length > 6 || !numeralExpr.matches(s)) return null
+        if (s.none { cnDigits.containsKey(it) }) return null
+        val sb = StringBuilder(s.length)
+        for (c in s) sb.append(cnDigits[c] ?: c)
+        return sb.toString()
     }
 
     /** 判断题答案「对/错」扩展成屏幕可能显示的同义说法 */
