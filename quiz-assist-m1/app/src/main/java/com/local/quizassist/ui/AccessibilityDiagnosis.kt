@@ -114,12 +114,7 @@ object AccessibilityDiagnosis {
         State.NOT_ENABLED -> {
             if (result.isSideloaded && Build.VERSION.SDK_INT >= 34) {
                 "检测到问题：系统把本应用判定为「侧载安装」（安装来源：${result.installerPackage ?: "未知"}），\n" +
-                    "Android 14 会因此禁用无障碍开关并提示「出于安全考虑，此设置暂时不可用」。\n\n" +
-                    "解决办法（任选其一）：\n" +
-                    "1. 用手机上的应用商店打开 APK 安装（安装来源变成商店即可解除）\n" +
-                    "2. 电脑上执行：adb install -r -i com.xiaomi.market <apk路径>\n" +
-                    "3. 电脑执行：adb shell device_config put accessibility accessibility_restriction_allow_sideload true\n" +
-                    "   然后重启设置应用或手机"
+                    "Android 14 会因此禁用无障碍开关并提示「出于安全考虑，此设置暂时不可用」。"
             } else {
                 "无障碍服务尚未开启，请到 设置 → 无障碍 → 已下载的应用 → QuizAssist 练习辅助 中开启。"
             }

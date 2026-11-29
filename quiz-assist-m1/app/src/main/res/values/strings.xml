@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">QuizAssist</string>
+    <string name="app_name">晋开题库答题</string>
     <string name="a11y_service_label">QuizAssist 练习辅助</string>
     <string name="a11y_service_desc">仅用于本地练习模式：读取屏幕题目文本并模拟点击选项与「下一题」。不上传任何数据，不会自动提交试卷，可随时在系统中关闭。</string>
 
@@ -9,7 +9,7 @@
     <string name="service_off">○ 未开启，请到系统设置中开启「QuizAssist 练习辅助」</string>
     <string name="service_connecting">◐ 已启用，服务正在连接…</string>
     <string name="service_missing">✕ 未检测到无障碍服务，请重新安装</string>
-    <string name="service_restricted">✕ 开关被系统限制（侧载安装被 Android 14 拦截），点下方「开始练习」查看解决办法</string>
+    <string name="service_restricted">✕ 开关被系统限制（侧载安装被 Android 14 拦截）</string>
     <string name="diagnose_title">无障碍服务未就绪</string>
     <string name="btn_open_a11y_settings">打开无障碍设置</string>
 
@@ -25,8 +25,6 @@
     <string name="practice_started">控制面板已显示，请切到微信小程序「在线练习」页面</string>
 
     <string name="usage_hint">3. 打开微信小程序「在线练习」页面，回到本应用点「开始练习」即可。\n匹配歧义时会自动暂停等待人工确认。</string>
-
-    <string name="compliance_notice">合规声明：本工具仅用于本地练习模式辅助练习，不自动提交试卷、不上传任何数据、不得用于代刷或考试作弊。请自行确认所在平台用户协议允许此类工具，账号风险由使用者自行承担。</string>
 
     <!-- 悬浮窗 -->
     <string name="floating_title">QuizAssist</string>
