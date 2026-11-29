@@ -16,9 +16,9 @@ class PanelResizeTest {
     private val screenW = 1080
     private val screenH = 1920
     private val margin = 24
-    private val minW = 104
+    private val minW = 156
     private val columnMinH = 190
-    private val gridMinW = 186
+    private val gridMinW = 234
     private val gridMinH = 118
     private val maxW = screenW - margin * 2
     private val maxH = screenH - margin * 2
@@ -78,18 +78,18 @@ class PanelResizeTest {
 
     @Test
     fun `窄面板向下拖高度停住不跳变`() {
-        // 宽度 150 < 186：高度请求低于竖排下限 → 停在 190，宽度不受影响（无尺寸突变）
-        val r = resize(w = 150, h = 300, dy = -200)
-        assertEquals(150, r.width)
+        // 宽度 156（竖排最小，<234 网格门槛）：高度请求低于竖排下限 → 停在 190，宽度不受影响
+        val r = resize(w = 156, h = 300, dy = -200)
+        assertEquals(156, r.width)
         assertEquals(columnMinH, r.height)
     }
 
     @Test
     fun `对角持续缩小可达网格最小矩形`() {
-        // 模拟真实拖拽：连续小步（每步 -10px）从 (400,400) 向左上收缩。
-        // 路径：h 先触 190（此时 w≈190 ≥186）→ 进入网格阶段 → w 停 186、h 继续到 118
+        // 模拟真实拖拽：连续小步（每步 -10px）从 (400,300) 向左上收缩。
+        // 路径：h 触 190 时 w=290 ≥234 → 进入网格阶段 → w 停 234、h 继续到 118
         var w = 400
-        var h = 400
+        var h = 300
         var maxJump = 0
         repeat(80) {
             val r = resize(w = w, h = h, dx = -10, dy = -10)
@@ -105,16 +105,16 @@ class PanelResizeTest {
 
     @Test
     fun `网格档内收宽度只会停住不会让高度弹回`() {
-        // (186,118) 已是网格最小矩形：继续向左拖宽度 → 宽度停在门槛、高度保持 118（不弹回 190）
-        val r = resize(w = 186, h = 118, dx = -10)
+        // (234,118) 已是网格最小矩形：继续向左拖宽度 → 宽度停在门槛、高度保持 118（不弹回 190）
+        val r = resize(w = 234, h = 118, dx = -10)
         assertEquals(gridMinW, r.width)
         assertEquals(gridMinH, r.height)
     }
 
     @Test
     fun `加宽后向下拖可进入网格档`() {
-        // (104,190) 竖排最小 → 加宽到 250（仍竖排）→ 向下拖：高度可破 190 进入网格
-        val widened = resize(w = 104, h = 190, dx = 146)
+        // (156,190) 竖排最小 → 加宽到 250（仍竖排）→ 向下拖：高度可破 190 进入网格
+        val widened = resize(w = 156, h = 190, dx = 94)
         assertEquals(250, widened.width)
         assertEquals(columnMinH, widened.height)   // 高度没动，仍是竖排档
         val shrunk = resize(w = 250, h = 190, dy = -30)
@@ -124,12 +124,12 @@ class PanelResizeTest {
     @Test
     fun `useGrid 判据`() {
         // 宽度达标 + 高度低于竖排下限 → 网格
-        assertTrue(PanelResize.useGrid(186, 118, gridMinW, columnMinH))
+        assertTrue(PanelResize.useGrid(234, 118, gridMinW, columnMinH))
         assertTrue(PanelResize.useGrid(400, 150, gridMinW, columnMinH))
         // 宽度不足或高度未破竖排下限 → 竖排
-        assertEquals(false, PanelResize.useGrid(185, 118, gridMinW, columnMinH))
-        assertEquals(false, PanelResize.useGrid(186, 190, gridMinW, columnMinH))
-        // 自洽：resize 钳制后的任何矩形，useGrid 判出的档位都能完整放下四个按钮
+        assertEquals(false, PanelResize.useGrid(233, 118, gridMinW, columnMinH))
+        assertEquals(false, PanelResize.useGrid(234, 190, gridMinW, columnMinH))
+        // 自洽：resize 钳制后的任何矩形，useGrid 判出的档位都能完整放下四个按钮与文本列
         val r = resize(dx = -9999, dy = -9999)
         assertTrue(PanelResize.useGrid(r.width, r.height, gridMinW, columnMinH))
     }
@@ -202,13 +202,13 @@ class PanelResizeTest {
 
     @Test
     fun `两档最小尺寸常量的数学依据`() {
-        // 竖排档：按钮列 74+4 + 列间距 10 + 内边距 20 → 宽下限 ≥104dp；
-        //         4×34 + 3×4 间距 + 上内边距 10 + 抓手条带 32 = 190dp → 高下限 ≥190dp
-        assertTrue(PanelResize.MIN_WIDTH_DP >= 104f)
+        // 竖排档：文本列保底 48 + 按钮列 74 + 列间距 10 + 内边距 20 = 152dp → 宽下限 ≥152dp
+        //         （真机教训：104dp 时 info 实测宽 0，文字整列消失）
+        assertTrue(PanelResize.MIN_WIDTH_DP >= 156f)
+        // 竖排高下限：10 上内边距 + 4×34+3×4=148 按钮 + 32 抓手净空 = 190dp
         assertTrue(PanelResize.MIN_HEIGHT_DP >= 190f)
-        // 网格档：2×(74+4) + 列间距 10 + 内边距 20 = 186dp → 宽门槛 ≥186dp；
-        //         2×34 + 2×4 + 上内边距 10 + 抓手条带 32 = 118dp → 高下限 ≥118dp
-        assertTrue(PanelResize.GRID_MIN_WIDTH_DP >= 186f)
+        // 网格档：文本列保底 48 + 网格实测 156 + 间距 10 + 内边距 20 = 234dp；2×34+2×4 + 10 + 32 = 118dp
+        assertTrue(PanelResize.GRID_MIN_WIDTH_DP >= 234f)
         assertTrue(PanelResize.GRID_MIN_HEIGHT_DP >= 118f)
         // 持续缩小能力：两档面积都显著小于旧下限 200×190
         assertTrue(

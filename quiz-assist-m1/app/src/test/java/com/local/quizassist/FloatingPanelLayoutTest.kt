@@ -244,6 +244,26 @@ class FloatingPanelLayoutTest {
     }
 
     @Test
+    fun `竖排下限宽度下文本列仍有可见宽度`() {
+        // 真机教训回归（2026-11-29）：宽下限曾取 104dp → info 实测宽 0，文字整列消失。
+        // 现在下限 152dp = 文本列保底 48 + 按钮 74 + 间距 20 + 内边距 10。
+        val root = inflate()
+        val info = infoColumn(root)
+        val handle = root.findViewById<View>(R.id.float_resize_handle)
+        val content = root.findViewById<View>(R.id.float_content)
+        val density = context.resources.displayMetrics.density
+        val minW = (PanelResize.MIN_WIDTH_DP * density).toInt()
+        val minH = (PanelResize.MIN_HEIGHT_DP * density).toInt()
+        layout(root, minW, minH)
+        assertTrue("文本列被压没（w=${info.width}）", info.width >= (48 * density).toInt())
+        // 文本列右缘与抓手左缘横向不相交：底部无需整宽条带，抓手也遮不到文字
+        assertTrue("抓手横向压到文本列（info.right=${info.right} handle.left=${handle.left}）",
+            info.right <= handle.left)
+        // 底部整宽 32dp 条带已移除：文本列可用高度 = 窗口高 - 上下内边距（多回收 22dp）
+        assertEquals(minH - content.paddingTop - content.paddingBottom, info.height)
+    }
+
+    @Test
     fun `窗口放大后内容区填满窗口不留空白`() {
         val root = inflate()
         val content = root.findViewById<View>(R.id.float_content)

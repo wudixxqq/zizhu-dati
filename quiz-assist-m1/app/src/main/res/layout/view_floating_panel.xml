@@ -10,7 +10,8 @@
       文本在列宽内自动换行（变窄换行、变宽铺开）→ 不横向溢出、不截断
     · 统计区 maxLines 由运行时按「左列实际可用高度」调整 → 窗口变高展示更多统计行
     · 异常提示区 weight=1 吃满剩余高度 + ScrollView → 内容再长也只在内部滚动，答案永不截断
-    · 内容区 paddingBottom 预留 32dp 条带给右下角抓手，不遮挡「区域」按钮
+    · 抓手与按钮列/文本列的互不遮挡由 PanelResize 高度下限保证（竖排 190dp / 网格 118dp），
+      不再预留整宽底部条带
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -25,14 +26,19 @@
         android:paddingLeft="10dp"
         android:paddingTop="10dp"
         android:paddingRight="10dp"
-        android:paddingBottom="32dp">
+        android:paddingBottom="10dp">
 
-        <!-- 左列：宽度由「窗口宽度 - 按钮列」决定（weight=1），文本在列宽内自动换行 -->
+        <!-- 左列：宽度由「窗口宽度 - 按钮列」决定（weight=1），文本在列宽内自动换行。
+             宽度下限（竖排 156dp / 网格 234dp）按「文本列保底 48dp + 按钮列实测宽 + 间距 10 + 内边距 20」
+             推得——真机教训：下限只算按钮列时 info 实测宽 0，状态/统计/提示文字整列消失。
+             列右缘与右下角 32×32 抓手在横向上永不相交，因此不再预留整宽 32dp 底部条带
+             （旧 paddingBottom=32 白白吃掉统计/提示 22dp 高度）。 -->
         <LinearLayout
             android:id="@+id/float_info"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
+            android:minWidth="48dp"
             android:orientation="vertical">
 
             <TextView
