@@ -67,4 +67,56 @@ class SameRowDedupeTest {
         assertTrue(FlowPolicy.SAME_ROW_DY_PX >= 46)
         assertTrue(FlowPolicy.SAME_ROW_DY_PX <= 70)
     }
+
+    // ===== 真机 2026-11-29 13:56 扩展：ROI 重复行在解析层就去重 + 单选题点前放宽 =====
+
+    private fun line(text: String, x: Int, y: Int) =
+        com.local.quizassist.engine.OcrScreenParser.OcrLine(text, Point(x, y))
+
+    @Test
+    fun `解析器-ROI重复行合并为单选项`() {
+        // 日志实录「选项=7:[8, 8, 10, 10]」：ROI 补识别把已读出的行再补一条（y 偏移 ≤55）
+        val snap = com.local.quizassist.engine.OcrScreenParser.parse(
+            listOf(
+                line("13.心脏骤停发生后，对患者复苏的黄金时间为(）分钟。", 400, 700),
+                line("A.8", 200, 900), line("B.10", 200, 1000),
+                line("C.5", 200, 1100), line("D.4", 200, 1200),
+                line("A.8", 210, 930), line("B.10", 210, 1030)
+            )
+        )!!
+        assertEquals("同行重复行应去重", 4, snap.options.size)
+        assertEquals(listOf("8", "10", "5", "4"), snap.options.map { it.text })
+        assertEquals("下标必须连续重排", listOf(0, 1, 2, 3), snap.options.map { it.index })
+    }
+
+    @Test
+    fun `解析器-相邻行同文不误删`() {
+        // 真实题库存在相邻选项同文（行距 ≈100 > 55），不得当成重复框删掉
+        val snap = com.local.quizassist.engine.OcrScreenParser.parse(
+            listOf(
+                line("13.测试题干内容一二三", 400, 700),
+                line("A.8", 200, 900), line("B.8", 200, 1000), line("C.10", 200, 1100)
+            )
+        )!!
+        assertEquals(3, snap.options.size)
+    }
+
+    @Test
+    fun `单选题点前非目标已选中不暂停多选判断仍暂停`() {
+        // 单选：点击目标会替换旧选中（点后校验兜底错位）→ 不暂停
+        org.junit.Assert.assertFalse(
+            FlowPolicy.preClickWrongSelectionPauses(com.local.quizassist.core.model.QuestionType.SINGLE, false)
+        )
+        // 多选/判断：点击目标不会取消其他选中 → 维持暂停
+        org.junit.Assert.assertTrue(
+            FlowPolicy.preClickWrongSelectionPauses(com.local.quizassist.core.model.QuestionType.MULTIPLE, false)
+        )
+        org.junit.Assert.assertTrue(
+            FlowPolicy.preClickWrongSelectionPauses(com.local.quizassist.core.model.QuestionType.JUDGE, false)
+        )
+        // 目标已选中 + 非目标也选中：再点目标会取消选中，任何题型都暂停
+        org.junit.Assert.assertTrue(
+            FlowPolicy.preClickWrongSelectionPauses(com.local.quizassist.core.model.QuestionType.SINGLE, true)
+        )
+    }
 }

@@ -83,7 +83,8 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 功能区：右侧从上到下 开始 / 暂停 / 停止 -->
+    <!-- 功能区：右侧从上到下 开始 / 暂停 / 停止 / 区域。
+         按钮固定高 34dp + 间距 4dp（默认 48dp 最小高导致上下间距过大；34dp 仍满足触控热区下限） -->
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -93,33 +94,57 @@
         <Button
             android:id="@+id/float_start"
             android:layout_width="74dp"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
+            android:layout_height="34dp"
+            android:layout_marginBottom="4dp"
             android:minWidth="0dp"
+            android:minHeight="0dp"
             android:paddingLeft="6dp"
             android:paddingRight="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
             android:text="@string/btn_start"
             android:textSize="12sp" />
 
         <Button
             android:id="@+id/float_pause"
             android:layout_width="74dp"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
+            android:layout_height="34dp"
+            android:layout_marginBottom="4dp"
             android:minWidth="0dp"
+            android:minHeight="0dp"
             android:paddingLeft="6dp"
             android:paddingRight="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
             android:text="@string/btn_pause"
             android:textSize="12sp" />
 
         <Button
             android:id="@+id/float_stop"
             android:layout_width="74dp"
-            android:layout_height="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginBottom="4dp"
             android:minWidth="0dp"
+            android:minHeight="0dp"
             android:paddingLeft="6dp"
             android:paddingRight="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
             android:text="@string/btn_stop"
+            android:textSize="12sp" />
+
+        <!-- 手动识别区域开关：区域:关 → 区域:调 → 区域:开（三态循环，默认关=全屏自动识别） -->
+        <Button
+            android:id="@+id/float_region"
+            android:layout_width="74dp"
+            android:layout_height="34dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="区域:关"
             android:textSize="12sp" />
     </LinearLayout>
 

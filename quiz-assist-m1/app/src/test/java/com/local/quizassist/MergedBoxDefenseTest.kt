@@ -1,0 +1,104 @@
+package com.local.quizassist
+
+import com.local.quizassist.core.matcher.QuestionMatcher
+import com.local.quizassist.core.model.BankOption
+import com.local.quizassist.core.model.Question
+import com.local.quizassist.core.model.QuestionType
+import com.local.quizassist.engine.FlowPolicy
+import com.local.quizassist.engine.MatchDecider
+import com.local.quizassist.engine.model.FlowDecision
+import com.local.quizassist.engine.model.Point
+import com.local.quizassist.engine.model.ScreenOption
+import com.local.quizassist.engine.model.ScreenSnapshot
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 并框防御 + ROI 单选项触发（真机 q41，2026-11-29 12:39）。
+ *
+ * 异常链路：OCR 把 B「二」/C「一、二」两行并成一个检测框「二一、二」→
+ * 答案「一、二」经包含通道命中并框（0.96）→ 点击落在并框中心，实际命中 B 行 →
+ * 系统「选了 B」而题库标准答案是 C。
+ *
+ * 修复：① MatchDecider 并框防御——非精确命中的选项文字含**题库其他选项**文字 →
+ * 保守 PAUSE 并给出正确答案；② ROI 触发面扩至「仅 1 个选项」，放大档通常能拆回 3 行。
+ */
+class MergedBoxDefenseTest {
+
+    private val q41 = Question(
+        QuestionType.SINGLE,
+        "构成（ ）级重大危险源危险化学品罐区各储罐进、出液相物料的切断功能缺失或失效，属于重大事故隐患",
+        listOf(BankOption('A', "一"), BankOption('B', "二"), BankOption('C', "一、二")),
+        "C", listOf("一、二")
+    )
+
+    private fun snap(optionTexts: List<String>, stem: String =
+        "41.构成（）级重大危险源危险化学品罐区各储罐进、出液相物料的切断") = ScreenSnapshot(
+        stem = stem,
+        type = QuestionType.SINGLE,
+        options = optionTexts.mapIndexed { i, t ->
+            ScreenOption(i, t, ('A' + i).toString(), center = Point(213, 941 + 100 * i))
+        },
+        hasNextButton = true,
+        isSubmitScreen = false
+    )
+
+    @Test
+    fun `真机并框场景-必须PAUSE不得错点`() {
+        val d = MatchDecider(QuestionMatcher(listOf(q41)))
+            .decide(snap(listOf("二一、二")))
+        assertTrue("并框应暂停（修复前 Click idx0 错点 B 行），实际=$d", d is FlowDecision.Pause)
+        assertTrue((d as FlowDecision.Pause).reason.contains("并框"))
+    }
+
+    @Test
+    fun `正常三选项-精确命中C照常点击`() {
+        val d = MatchDecider(QuestionMatcher(listOf(q41)))
+            .decide(snap(listOf("一", "二", "一、二")))
+        assertTrue("应正常点击，实际=$d", d is FlowDecision.Click)
+        assertEquals("答案一、二 → idx2（C）", listOf(2), (d as FlowDecision.Click).indices)
+    }
+
+    @Test
+    fun `合法包含命中不误伤-选项含答案加长尾且无其他选项文字`() {
+        // 屏幕选项带 OCR 噪声尾巴（含答案+无关字符），但不含其他题库选项 → 正常点击
+        val q = Question(
+            QuestionType.SINGLE, "创伤包扎范围为超出伤口（）",
+            listOf(BankOption('A', "1-2cm"), BankOption('B', "5-10cm"), BankOption('C', "10-15cm")),
+            "B", listOf("5-10cm")
+        )
+        val d = MatchDecider(QuestionMatcher(listOf(q)))
+            .decide(snap(listOf("1-2cm", "5-10cm伤口边缘", "10-15cm"), stem = "创伤包扎范围为超出伤口（）"))
+        assertTrue("合法包含应点击，实际=$d", d is FlowDecision.Click)
+        assertEquals(listOf(1), (d as FlowDecision.Click).indices)
+    }
+
+    @Test
+    fun `ROI触发面-空单短选项`() {
+        assertTrue(FlowPolicy.needsRoiRecovery(emptyList()))
+        assertTrue("单选项（并框坏帧）必须触发", FlowPolicy.needsRoiRecovery(listOf("二一、二")))
+        assertTrue(FlowPolicy.needsRoiRecovery(listOf("长文本选项内容", "5")))
+        assertFalse(FlowPolicy.needsRoiRecovery(listOf("半卧位", "复原体位", "仰卧位", "俯卧位")))
+    }
+
+    @Test
+    fun `真机1255场景-C行整行误读时不得包含窃取错点`() {
+        // rec 把 C「一、二」读成「—」（正文归一化后为空），B「一」也误读；
+        // 答案「一、二」经包含命中 A「二」0.95 → 修复前 Click idx0 又错点「二」。
+        // 修复后：A 行恰等于题库其他选项原文 → 包含窃取防御 → PAUSE 给出正确答案。
+        val d = MatchDecider(QuestionMatcher(listOf(q41)))
+            .decide(snap(listOf("二", "—", "—")))
+        assertTrue("窃取应暂停（修复前错点二），实际=$d", d is FlowDecision.Pause)
+    }
+
+    @Test
+    fun `q28数字等价场景不被窃取防御误伤`() {
+        // C 误读「1」≠ 任何题库选项原文 → 数字等价命中通道保持可用
+        val d = MatchDecider(QuestionMatcher(listOf(q41)))
+            .decide(snap(listOf("二", "一", "1")))
+        assertTrue("数字等价命中应正常（或至少不因窃取防御暂停），实际=$d",
+            d !is FlowDecision.Pause || !d.reason.contains("其他选项完全相同"))
+    }
+}

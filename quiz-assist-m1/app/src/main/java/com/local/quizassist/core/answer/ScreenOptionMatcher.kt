@@ -151,7 +151,10 @@ object ScreenOptionMatcher {
         val alt = digitForm(on) to digitForm(tn)
         if (alt.first != null || alt.second != null) {
             val s2 = pairScore(alt.first ?: on, alt.second ?: tn)
-            if (s2 > score) score = s2
+            // 等价通道胜出加微量优先权（封顶 0.999）——真机 q41 二次复现：
+            // 选项 [二,一,1] 对答案「一、二」三路打平 0.95，argmax 先序落在错误行「二」；
+            // 「1」是等价通道命中（原文 LCS=0），平分时必须优先于「原文包含」的错误行。
+            if (s2 > score) score = minOf(s2 + 0.001, 0.999)
         }
         return score
     }

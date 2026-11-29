@@ -69,12 +69,15 @@ class PaddleOcrEngine(
         /**
          * P0 选项区 ROI 二次识别档：放大 2 倍后长边放到 1920（净放大约 1.8x），
          * thresh/boxThresh 按官方漏检参数组下调（仅异常场景触发，噪声容忍度高）。
+         * 单字符数字专项调优（2026-11-29，数字6漏找排查）：官方文档建议小字/稀疏笔画
+         * 降 box_thresh 提升召回——boxThresh 0.3→0.25、thresh 0.15→0.12；
+         * unclipRatio 1.4→1.6 让单字框扩张更充分，避免粘连边框被面积过滤。
          */
         val ROI_DET_PARAMS = DetParams(
             limitSideLen = 1920,
-            thresh = 0.15f,
-            boxThresh = 0.3f,
-            unclipRatio = 1.4f
+            thresh = 0.12f,
+            boxThresh = 0.25f,
+            unclipRatio = 1.6f
         )
     }
 
@@ -171,9 +174,78 @@ class PaddleOcrEngine(
         boxesToLines(mapped)
     }
 
+    /** 行级直识（跳过 DB 检测，整行带 + 对比度拉伸直接 rec）：正文漏框行修复用 */
+    override suspend fun recognizeRowBand(
+        bitmap: Bitmap, x0: Int, y0: Int, x1: Int, y1: Int
+    ): Pair<String, Float>? {
+        val argb = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(argb, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        return recognizeRowBandPixels(argb, bitmap.width, bitmap.height, x0, y0, x1, y1)
+    }
+
+    /** 像素级行直识入口（JVM 测试共用） */
+    suspend fun recognizeRowBandPixels(
+        argb: IntArray, w: Int, h: Int, x0: Int, y0: Int, x1: Int, y1: Int
+    ): Pair<String, Float>? = withContext(Dispatchers.Default) {
+        try {
+            synchronized(lock) {
+                ensureInit()
+                PpOcrCore.rowBandRecognize(argb, w, h, x0, y0, x1, y1, rec!!, dict!!, recParams)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "行级直识失败: ${t.message}")
+            null
+        }
+    }
+
+    /**
+     * 投影行带兜底（真机 q41 13:10：A/C 行连标签框都没生成，box 驱动的行级直识覆盖不到）。
+     * 用像素行投影在 [y0,y1] 找文本带，逐带「松几何」直识（x0→x1 含字母标签、竖向 ±14、
+     * 对比度拉伸），清洗成带坐标的 OcrLine 返回，供上层合并重解析。
+     */
+    override suspend fun recognizeTextRowBands(
+        bitmap: Bitmap, x0: Int, y0: Int, x1: Int, y1: Int
+    ): List<OcrScreenParser.OcrLine> {
+        val argb = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(argb, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        return recognizeRowBandsPixels(argb, bitmap.width, bitmap.height, x0, y0, x1, y1)
+    }
+
+    /** 像素级投影行带入口（JVM 测试共用） */
+    suspend fun recognizeRowBandsPixels(
+        argb: IntArray, w: Int, h: Int, x0: Int, y0: Int, x1: Int, y1: Int
+    ): List<OcrScreenParser.OcrLine> = withContext(Dispatchers.Default) {
+        val bands = try {
+            PpOcrCore.findTextRowBands(argb, w, x0, y0, x1, y1)
+        } catch (t: Throwable) {
+            Log.w(TAG, "投影找带失败: ${t.message}"); emptyList()
+        }
+        val out = ArrayList<OcrScreenParser.OcrLine>()
+        for ((by0, by1) in bands) {
+            val res = try {
+                synchronized(lock) {
+                    ensureInit()
+                    // 竖向 ±14、横向 x0→x1（含字母标签、排除勾选圈），与实验最优几何一致
+                    PpOcrCore.rowBandRecognize(
+                        argb, w, h, x0, (by0 - 14).coerceAtLeast(0), x1, (by1 + 14).coerceAtMost(h - 1),
+                        rec!!, dict!!, recParams
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "投影行带直识失败: ${t.message}"); null
+            } ?: continue
+            var line = OcrTextCleaner.cleanLine(res.first, removeDecoration = true, fixCjkSpacing = false)
+                ?: continue
+            line = OcrTextCleaner.fixMislabelledOptions(listOf(line)).first()
+            line = OcrTextCleaner.normalizeOptionLabels(listOf(line)).first()
+            if (line.isEmpty()) continue
+            out += OcrScreenParser.OcrLine(line, Point(((x0 + x1) / 2), (by0 + by1) / 2))
+        }
+        out
+    }
+
     /** 逐行清洗并保持坐标对应（主识别与 ROI 二次识别共用） */
-    private fun boxesToLines(boxes: List<com.local.quizassist.ocr.ppocr.OcrBox>): List<OcrScreenParser.OcrLine> {
-        val out = ArrayList<OcrScreenParser.OcrLine>(boxes.size)
+    private fun boxesToLines(boxes: List<com.local.quizassist.ocr.ppocr.OcrBox>): List<OcrScreenParser.OcrLine> {        val out = ArrayList<OcrScreenParser.OcrLine>(boxes.size)
         for (box in boxes) {
             var line = OcrTextCleaner.cleanLine(box.text, removeDecoration = true, fixCjkSpacing = false)
                 ?: continue

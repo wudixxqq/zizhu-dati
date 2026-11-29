@@ -185,7 +185,7 @@ class QuizFlowController(
 
             // ---- CAPTURE：采集当前屏幕（节点优先，失败回退 OCR）----
             setState(FlowState.CAPTURING)
-            val snapshot = try {
+            val captured = try {
                 captureCoordinator?.capture()
                     ?: NodeScreenParser.parse(withContext(Dispatchers.Main) { service.collectTextLines() })
                     ?: captureFallback()
@@ -195,7 +195,7 @@ class QuizFlowController(
                 null
             }
 
-            if (snapshot == null) {
+            if (captured == null) {
                 RunLog.w("第 $loopCount 轮：未解析出题目结构（节点路径无文本），等待页面就绪")
                 delay(FlowPolicy.LOOP_TICK_MS)
                 if (failCounter.current() >= FlowPolicy.CONSECUTIVE_FAIL_LIMIT) {
@@ -204,6 +204,7 @@ class QuizFlowController(
                 }
                 continue
             }
+            var snapshot: ScreenSnapshot = captured
 
             RunLog.i("第 $loopCount 轮：题干=${snapshot.stem.take(28)} | 选项=${snapshot.options.size} | 类型=${snapshot.type}")
 
@@ -235,7 +236,31 @@ class QuizFlowController(
 
             // ---- MATCH：匹配决策 ----
             setState(FlowState.MATCHING)
-            val decision = decider.decide(snapshot)
+            var decision = decider.decide(snapshot)
+
+            // 渲染时序自愈（真机 q7 数字6漏找 2026-11-29 10:25）：小程序翻页题干先渲染、
+            // 选项区异步淡入（实测滞后 ~5s）。「屏幕未找到答案文字」大概率是读到了残缺选项集，
+            // 直接 PAUSE 属误报——窗口内重采同题新帧重判，补齐渲染后自然命中；仍缺才暂停。
+            var missRetry = 0
+            while (decision is FlowDecision.Pause &&
+                (decision.reason.startsWith("屏幕未找到答案文字") ||
+                    decision.reason.startsWith("题干命中")) &&
+                missRetry < FlowPolicy.ANSWER_MISS_RETRY_TIMES
+            ) {
+                missRetry++
+                delay(FlowPolicy.ANSWER_MISS_RETRY_INTERVAL_MS)
+                if (!isRunning || isPaused) break
+                val fresh = runCatching { captureCoordinator?.capture() }.getOrNull() ?: break
+                if (fresh.stem != snapshot.stem) break   // 题目变了就不再按旧题重试
+                decision = decider.decide(fresh)
+                val stillTransient = decision is FlowDecision.Pause &&
+                    (decision.reason.startsWith("屏幕未找到答案文字") ||
+                        decision.reason.startsWith("题干命中"))
+                if (!stillTransient) {
+                    RunLog.i("渲染时序自愈：第 $missRetry 次重采（选项=${fresh.options.size}）后判定已变化，按新帧处理")
+                    snapshot = fresh
+                }
+            }
             if (decision !is FlowDecision.NoQuestion) noQuestionStall.reset()
 
             when (decision) {
@@ -400,12 +425,18 @@ class QuizFlowController(
             if (targetsSelected && wrongOnes.isEmpty()) {
                 return VerifyOutcome(true, "点前已是选中态：${targets.map { it.text }}")
             }
-            if (wrongOnes.isNotEmpty()) {
+            if (wrongOnes.isNotEmpty() &&
+                FlowPolicy.preClickWrongSelectionPauses(snapshot.type, targetsSelected)
+            ) {
                 return VerifyOutcome(
                     false,
                     "点前已有非目标选项被选中(${wrongOnes.describeOptions(snapshot.options)})，" +
                         "疑似触摸错位，请人工修正后点「继续」"
                 )
+            }
+            if (wrongOnes.isNotEmpty()) {
+                // 单选题：旧选中会被目标点击替换，直接继续点选（点后校验兜底错位）
+                RunLog.i("单选题点前已有非目标选中(${wrongOnes.describeOptions(snapshot.options)})，点目标自动替换选中")
             }
         }
 

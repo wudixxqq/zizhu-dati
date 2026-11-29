@@ -73,8 +73,37 @@ class PanelMaskTest {
     }
 
     @Test
-    fun `边界未知时不过滤`() {
-        assertEquals(frame.size, PanelMask.filterOut(frame, null).size)
+    fun `边界未知时仍按文本黑名单剔除自家UI`() {
+        // 面板边界未知（bounds=null）时，坐标过滤失效，但自家 UI 文本黑名单仍生效：
+        // 「已暂停」「总题…匹配率…」是面板专属文案，无论坐标都不该进解析。
+        val filtered = PanelMask.filterOut(frame, null)
+        assertTrue("已暂停应被文本黑名单剔除", filtered.none { it.text == "已暂停" })
+        assertTrue("统计行应被文本黑名单剔除", filtered.none { it.text.startsWith("总题") })
+        // 真实页面题干/选项/按钮不受影响
+        assertTrue("新题干保留", filtered.any { it.text.startsWith("4.人体四大") })
+        assertTrue("翻页按钮保留", filtered.any { it.text == "下一题" })
+    }
+
+    @Test
+    fun `区域识别中幻影即使不在面板内也剔除`() {
+        // 真机 2026-11-29 13:57 q18：区域 LOCK 标签「区域识别中」画在区域框上沿外、
+        // 叠在青色进度卡上，被 OCR 读成「区域识别4」→ 幻影选项 idx=0 → 点前校验误停。
+        val phantom = listOf(
+            line("区域识别4", 119, 479),
+            line("区域识别中", 119, 479),
+            line("A. 体温、脉搏、呼吸、血压", 300, 900)
+        )
+        // 即使 bounds=null（幻影坐标在面板外），文本黑名单也必须剔除它
+        val filtered = PanelMask.filterOut(phantom, null)
+        assertEquals("两条区域标签都应被剔除", 1, filtered.size)
+        assertTrue("只剩真实选项", filtered[0].text.startsWith("A."))
+    }
+
+    @Test
+    fun `长题干含暂停字样不误杀`() {
+        // 保守规则：>14 字的行不按短文本黑名单过滤，避免误杀真实题干
+        val stem = line("某装置因检修已暂停进料，恢复前应确认安全条件", 300, 700)
+        assertEquals(1, PanelMask.filterOut(listOf(stem), null).size)
     }
 
     @Test

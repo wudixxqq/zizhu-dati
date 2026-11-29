@@ -27,6 +27,14 @@ class OcrRecognizer(
         bitmap: Bitmap, yTop: Int, yBottom: Int
     ): List<OcrScreenParser.OcrLine> = engine.recognizeOptionsRegion(bitmap, yTop, yBottom)
 
+    override suspend fun recognizeRowBand(
+        bitmap: Bitmap, x0: Int, y0: Int, x1: Int, y1: Int
+    ): Pair<String, Float>? = engine.recognizeRowBand(bitmap, x0, y0, x1, y1)
+
+    override suspend fun recognizeTextRowBands(
+        bitmap: Bitmap, x0: Int, y0: Int, x1: Int, y1: Int
+    ): List<OcrScreenParser.OcrLine> = engine.recognizeTextRowBands(bitmap, x0, y0, x1, y1)
+
     override suspend fun recognizeSnapshot(bitmap: Bitmap): ScreenSnapshot? =
         engine.recognizeSnapshot(bitmap)
 

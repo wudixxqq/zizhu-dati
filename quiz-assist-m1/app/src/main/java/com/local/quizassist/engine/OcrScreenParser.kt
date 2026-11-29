@@ -377,13 +377,30 @@ object OcrScreenParser {
         }
         materializePending()
 
+        // 同行同文去重（真机 2026-11-29 13:56 日志成片出现「[8,8] [24,24] [源头,源头] [二,二]」：
+        // ROI/投影兜底把同一物理选项行补成第二条相同文本 → 选中校验重复扫描同一圆点，
+        // 点前/点后校验把成对条目当成「多个非目标被选中」→ 误报触摸错位暂停）
+        val deduped = ArrayList<ScreenOption>(options.size)
+        for (o in options) {
+            val sameRow = deduped.lastOrNull { a ->
+                a.center != null && o.center != null &&
+                    kotlin.math.abs(a.center!!.y - o.center!!.y) <= FlowPolicy.SAME_ROW_DY_PX
+            }
+            val body = com.local.quizassist.core.TextNormalizer.normalizeOption(o.text)
+            if (sameRow != null && body.isNotEmpty() &&
+                body == com.local.quizassist.core.TextNormalizer.normalizeOption(sameRow.text)
+            ) continue
+            deduped.add(o)
+        }
+        val finalOptions = deduped.mapIndexed { i, o -> o.copy(index = i) }
+
         val stemLine = pickStem(stemCandidates) ?: return null
-        val type = inferType(stemLine.text, options, cleaned.map { it.text })
+        val type = inferType(stemLine.text, finalOptions, cleaned.map { it.text })
 
         return ScreenSnapshot(
             stem = stemLine.text,
             type = type,
-            options = options,
+            options = finalOptions,
             hasNextButton = hasNextButton,
             isSubmitScreen = isSubmitScreen,
             nextButtonCenter = nextCenter

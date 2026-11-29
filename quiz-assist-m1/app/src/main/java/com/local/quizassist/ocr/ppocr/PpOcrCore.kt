@@ -666,4 +666,124 @@ object PpOcrCore {
         val finalText = if (hasNextKeyword(text)) text else "下一题"
         return OcrBox(quad, finalText, score)
     }
+
+    /**
+     * 行级直识兜底（真机 q41 13:10：C 行「一、二」被 DB **整行漏框**——
+     * 单字中文数字笔画稀疏（「一」1 笔、「、」点），灰蓝低对比，主档与 ROI 放大档
+     * 概率图都低于 thresh，检测框只剩「C.」标签；但截图像素证明正文完整渲染）。
+     *
+     * 策略：跳过 DB 检测，按行带几何直接喂 rec——
+     * ① 对比度拉伸（auto-levels，灰字→满量程）改善 CTC 特征；
+     * ② 行带左端含勾选圈/标签、右端到内容区边缘，rec 读出「C.一、二」整行；
+     * 调用方剥离标签前缀后回填选项正文。
+     */
+    fun rowBandRecognize(
+        argb: IntArray, imgW: Int, imgH: Int,
+        x0i: Int, y0i: Int, x1i: Int, y1i: Int,
+        rec: OrtRunner, dict: List<String>, p: RecParams = RecParams()
+    ): Pair<String, Float>? {
+        val x0 = x0i.coerceIn(0, imgW - 61)
+        val x1 = x1i.coerceIn(x0 + 60, imgW - 1)
+        val y0 = y0i.coerceIn(0, imgH - 21)
+        val y1 = y1i.coerceIn(y0 + 20, imgH - 1)
+        val quad = floatArrayOf(
+            x0.toFloat(), y0.toFloat(), x1.toFloat(), y0.toFloat(),
+            x1.toFloat(), y1.toFloat(), x0.toFloat(), y1.toFloat()
+        )
+        val stretched = stretchContrastBand(argb, imgW, imgH, x0, y0, x1, y1)
+        val (rin, rw) = recPreprocess(stretched, imgW, imgH, quad, p, rec.fixedInputWidth)
+        val (rs, ro) = rec.run(rin, p.imgH, rw)
+        val numCls = dict.size + 1
+        val a = rs[rs.size - 2]
+        val b = rs[rs.size - 1]
+        val (t, c, transposed) = when {
+            b == numCls -> Triple(a, b, false)
+            a == numCls -> Triple(b, a, true)
+            else -> return null
+        }
+        val data = if (transposed) FloatArray(t * c) { i -> ro[(i % c) * t + (i / c)] } else ro
+        val (text, score) = ctcDecode(data, t, c, dict)
+        if (text.isBlank() || score < 0.35f) return null
+        return text to score
+    }
+
+    /**
+     * 像素行投影找文本带——**完全不依赖 DB 检测框**（真机 q41 13:10 帧：
+     * A/C 行连标签框都没生成，基于「已检出选项」的直识修复覆盖不到）。
+     *
+     * 暗像素（灰度<180）数 ≥ minDarkPerRow 的行视为文本行；带间隙 ≤ mergeGap 合并；
+     * 高度 < minBandH 的带丢弃（卡片圆角/按钮顶边等噪声）。
+     * 返回 [y0, y1] 全屏（=传入坐标系）行带列表，自上而下。
+     */
+    fun findTextRowBands(
+        argb: IntArray, imgW: Int, x0: Int, y0: Int, x1: Int, y1: Int,
+        minDarkPerRow: Int = 3, minBandH: Int = 14, mergeGap: Int = 4
+    ): List<Pair<Int, Int>> {
+        val xa = x0.coerceIn(0, imgW - 2)
+        val xb = x1.coerceIn(xa + 1, imgW - 1)
+        val ya = y0.coerceIn(0, argb.size / imgW - 1)
+        val yb = y1.coerceIn(ya + 1, argb.size / imgW - 1)
+        val n = yb - ya + 1
+        if (n < minBandH) return emptyList()
+        val dark = IntArray(n)
+        for (y in ya..yb) {
+            val row = y * imgW
+            var cnt = 0
+            for (x in xa..xb) {
+                val c = argb[row + x]
+                val g = (((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 151 + (c and 0xFF) * 28) shr 8)
+                if (g < 180) cnt++
+            }
+            dark[y - ya] = cnt
+        }
+        val bands = ArrayList<Pair<Int, Int>>()
+        var i = 0
+        while (i < n) {
+            if (dark[i] < minDarkPerRow) { i++; continue }
+            var last = i
+            var j = i
+            while (j + 1 < n && j - last <= mergeGap) {
+                j++
+                if (dark[j] >= minDarkPerRow) last = j
+            }
+            if (last - i + 1 >= minBandH) bands.add(ya + i to ya + last)
+            i = last + 1
+        }
+        return bands
+    }
+
+    /** 行带灰度满量程线性拉伸（已是满量程则原样返回，噪声容错：两端各裁 1%） */
+    private fun stretchContrastBand(
+        argb: IntArray, imgW: Int, imgH: Int, x0: Int, y0: Int, x1: Int, y1: Int
+    ): IntArray {
+        val hist = IntArray(256)
+        var total = 0
+        for (y in y0..y1) {
+            val row = y * imgW
+            for (x in x0..x1) {
+                val c = argb[row + x]
+                val g = (((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 151 + (c and 0xFF) * 28) shr 8)
+                hist[g]++; total++
+            }
+        }
+        val clip = (total * 0.01f).toInt().coerceAtLeast(1)
+        var lo = 0; var acc = 0
+        while (lo < 255 && acc + hist[lo] < clip) { acc += hist[lo]; lo++ }
+        var hi = 255; acc = 0
+        while (hi > lo && acc + hist[hi] < clip) { acc += hist[hi]; hi-- }
+        if (hi - lo >= 200) return argb
+        val out = argb.copyOf()
+        val scale = 255f / (hi - lo).coerceAtLeast(1)
+        for (y in y0..y1) {
+            val row = y * imgW
+            for (x in x0..x1) {
+                val i = row + x
+                val c = out[i]
+                fun st(v: Int): Int = ((v - lo) * scale + 0.5f).toInt().coerceIn(0, 255)
+                out[i] = (c ushr 24 shl 24) or
+                    (st(c shr 16 and 0xFF) shl 16) or (st(c shr 8 and 0xFF) shl 8) or st(c and 0xFF)
+            }
+        }
+        return out
+    }
 }

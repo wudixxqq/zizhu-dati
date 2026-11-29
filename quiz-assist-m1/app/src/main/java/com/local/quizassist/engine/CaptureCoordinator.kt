@@ -94,7 +94,26 @@ class CaptureCoordinator(
         // OCR 识别加超时保护：引擎异常时不能把主循环卡死
         val snap = try {
             withTimeout(OcrTimeoutMs) {
-                val ocrLines = ocr.recognizeLines(bitmap)
+                // 手动识别区域（RecognitionRegion）：框外内容不参与识别。
+                // 在裁剪位图上跑 OCR，再把行坐标平移回全屏坐标系——
+                // 下游（选项中心/翻页按钮/选中校验扫描带）全部按全屏像素工作，无需改动。
+                val region = if (RecognitionRegion.isActive()) RecognitionRegion.rect else null
+                val crop = region?.let {
+                    runCatching {
+                        android.graphics.Bitmap.createBitmap(
+                            bitmap, it.left, it.top,
+                            (it.right - it.left).coerceAtMost(bitmap.width - it.left),
+                            (it.bottom - it.top).coerceAtMost(bitmap.height - it.top)
+                        )
+                    }.getOrNull()
+                }
+                val srcBmp = crop ?: bitmap
+                val dx = if (crop != null) region!!.left else 0
+                val dy = if (crop != null) region!!.top else 0
+                val ocrLines = ocr.recognizeLines(srcBmp).let { ls ->
+                    if (dx == 0 && dy == 0) ls
+                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                }
 
                 // MIUI 小窗/分屏检测：此模式下注入点击会错位（实测点 B 选了 A），必须暂停点击。
                 // 信号一：截屏左右边缘出现桌面暗条（深色壁纸时有效）
@@ -129,10 +148,12 @@ class CaptureCoordinator(
 
                 // P0（docs/stall-loop-investigation.md）：题干正常但选项为 0——
                 // 超短选项（「一」「二」）/灰色低对比选项被主档 DB 漏检 →
-                // 裁剪「题干底边 ~ 导航行顶边」放大 2 倍 + 降阈值档二次识别
+                // 裁剪「题干底边 ~ 导航行顶边」放大 2 倍 + 降阈值档二次识别。
+                // 扩展（真机 q7 数字6漏找 2026-11-29）：部分漏检（选项里有 ≤2 字短项）同样触发——
+                // 单字符数字/笔画稀疏项是 det 弱区，「选项=2:[长文,5]」丢 6/7 就是这种半漏状态。
                 val cur = snap
-                if (cur != null && cur.options.isEmpty() &&
-                    cur.stem.isNotBlank() && !cur.isSubmitScreen
+                if (cur != null && cur.stem.isNotBlank() && !cur.isSubmitScreen &&
+                    FlowPolicy.needsRoiRecovery(cur.options.map { it.text })
                 ) {
                     val navTop = filtered
                         .filter { it.text.contains("试卷") || it.text.contains("上一") || it.text.contains("下一") }
@@ -143,19 +164,120 @@ class CaptureCoordinator(
                                 it.text.length >= 4 && cur.stem.contains(it.text.take(4))
                         }
                         .maxOfOrNull { it.center.y }
-                    val yTop = (stemBottom ?: bitmap.height / 3) + 30
-                    val yBottom = (navTop ?: bitmap.height) - 30
+                    val yTop = (stemBottom ?: srcBmp.height / 3 + dy) + 30
+                    val yBottom = (navTop ?: srcBmp.height + dy) - 30
                     if (yBottom - yTop >= 100) {
+                        // ROI 同样只在识别区域内进行（全屏坐标 → 区域本地坐标）
+                        val roiTop = (yTop - dy).coerceIn(0, srcBmp.height - 40)
+                        val roiBottom = (yBottom - dy).coerceIn(roiTop + 40, srcBmp.height)
                         val extra = PanelMask.filterOut(
-                            ocr.recognizeOptionsRegion(bitmap, yTop, yBottom), PanelMask.activeBounds
+                            ocr.recognizeOptionsRegion(srcBmp, roiTop, roiBottom).let { ls ->
+                                if (dx == 0 && dy == 0) ls
+                                else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                            }, PanelMask.activeBounds
                         )
                         val retry = OcrScreenParser.parse(filtered + extra)
-                        if (retry != null && retry.options.isNotEmpty()) {
-                            RunLog.i("选项区放大二次识别恢复 ${retry.options.size} 个选项（区域 y $yTop-$yBottom）")
-                            snap = retry
+                        // 采纳条件：选项集只增不减（防 ROI 半程渲染帧反而给出更差结果覆盖主档）
+                        if (retry != null && retry.options.isNotEmpty() &&
+                            retry.options.size >= cur.options.size
+                        ) {
+                            if (retry.options.size > cur.options.size) {
+                                RunLog.i("选项区放大二次识别补齐 ${retry.options.size - cur.options.size} 个漏项（共 ${retry.options.size} 项，区域 y $yTop-$yBottom）")
+                                snap = retry
+                            } else if (cur.options.isEmpty()) {
+                                RunLog.i("选项区放大二次识别恢复 ${retry.options.size} 个选项（区域 y $yTop-$yBottom）")
+                                snap = retry
+                            }
                         }
                     }
                 }
+                // 行级直识修复（真机 q41 13:10：C 行正文被 DB 整行漏框，只剩「C.」标签/「—」标点）：
+                // 正文归一化为空的选项行，跳过检测直接按行带 rec（含对比度拉伸），读出即回填。
+                val cur2 = snap
+                if (cur2 != null) {
+                    val bad = cur2.options.indices.filter { i ->
+                        com.local.quizassist.core.TextNormalizer.normalizeOption(cur2.options[i].text).isEmpty()
+                    }
+                    if (bad.isNotEmpty()) {
+                        val fixed = cur2.options.toMutableList()
+                        var n = 0
+                        for (i in bad) {
+                            val c = cur2.options[i].center ?: continue
+                            // 实验定参：竖向 ±30（±45 会把「一、二」的「一」读成「-」）、
+                            // 横向含字母标签起 x-30（排除勾选圈）、右至 520px
+                            val bx0 = (c.x - 30 - dx).coerceIn(0, srcBmp.width - 100)
+                            val by0 = (c.y - 30 - dy).coerceIn(0, srcBmp.height - 50)
+                            val by1 = (c.y + 30 - dy).coerceAtMost(srcBmp.height - 1)
+                            val bx1 = (bx0 + 520).coerceAtMost(srcBmp.width - 40)
+                            val res = runCatching { ocr.recognizeRowBand(srcBmp, bx0, by0, bx1, by1) }.getOrNull()
+                            if (res != null) {
+                                val body = res.first
+                                    .replace(Regex("^\\s*[A-Fa-f]\\s*[.、．:：]?\\s*"), "").trim()
+                                if (com.local.quizassist.core.TextNormalizer.normalizeOption(body).isNotEmpty()) {
+                                    RunLog.i("行级直识修复：idx=$i「${cur2.options[i].text}」→「$body」(${String.format(java.util.Locale.US, "%.2f", res.second)})")
+                                    fixed[i] = cur2.options[i].copy(text = body)
+                                    n++
+                                }
+                            }
+                        }
+                        if (n > 0) snap = cur2.copy(options = fixed)
+                    }
+                }
+                // 投影行带兜底（真机 q41 13:10 帧：A/C 行**连标签框都没生成**——
+                // box 驱动的行级直识覆盖不到整行丢失）。不依赖检测框：
+                // 对选项区做像素行投影找文本带 → 逐带直识（含对比度拉伸）→ 替换主档破行重解析。
+                val cur3 = snap
+                if (cur3 != null && cur3.stem.isNotBlank() && !cur3.isSubmitScreen &&
+                    FlowPolicy.needsRoiRecovery(cur3.options.map { it.text })
+                ) {
+                    val navTop3 = filtered
+                        .filter { it.text.contains("试卷") || it.text.contains("上一") || it.text.contains("下一") }
+                        .minOfOrNull { it.center.y }
+                    val stemBottom3 = filtered
+                        .filter {
+                            it.center.y < (navTop3 ?: bitmap.height) &&
+                                it.text.length >= 4 && cur3.stem.contains(it.text.take(4))
+                        }
+                        .maxOfOrNull { it.center.y }
+                    val yTop3 = (stemBottom3 ?: srcBmp.height / 3 + dy) + 30
+                    val yBottom3 = (navTop3 ?: srcBmp.height + dy) - 30
+                    if (yBottom3 - yTop3 >= 100) {
+                        val scanTop = (yTop3 - dy).coerceIn(0, srcBmp.height - 40)
+                        val scanBottom = (yBottom3 - dy).coerceIn(scanTop + 40, srcBmp.height - 1)
+                        // 实验最优几何：含字母标签（x≈140 起）、排除勾选圈、右至内容区
+                        val sx0 = (140 - dx).coerceIn(0, srcBmp.width - 100)
+                        val sx1 = (700 - dx).coerceIn(sx0 + 100, srcBmp.width - 20)
+                        val proj = PanelMask.filterOut(
+                            runCatching { ocr.recognizeTextRowBands(srcBmp, sx0, scanTop, sx1, scanBottom) }
+                                .getOrDefault(emptyList()).let { ls ->
+                                    if (dx == 0 && dy == 0) ls
+                                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                                }, PanelMask.activeBounds
+                        )
+                        if (proj.isNotEmpty()) {
+                            val labelRe = Regex("^\\s*[A-Fa-f]\\s*[.、．:：]?\\s*")
+                            val bodyOf = fun(l: OcrScreenParser.OcrLine): String =
+                                com.local.quizassist.core.TextNormalizer.normalizeOption(l.text.replace(labelRe, ""))
+                            // 主档行仅当「正文不短于投影行」时保留（投影几何更稳，优先采纳）
+                            val kept = filtered.filter { l ->
+                                if (l.center.y !in yTop3..yBottom3) return@filter true
+                                val p = proj.firstOrNull { kotlin.math.abs(it.center.y - l.center.y) <= 30 }
+                                    ?: return@filter true
+                                bodyOf(l).isNotEmpty() && bodyOf(l).length >= bodyOf(p).length
+                            }
+                            val added = proj.filter { p -> kept.none { kotlin.math.abs(it.center.y - p.center.y) <= 30 } }
+                            val retry = OcrScreenParser.parse(kept + added)
+                            val goodBefore = cur3.options.count { com.local.quizassist.core.TextNormalizer.normalizeOption(it.text).isNotEmpty() }
+                            val goodAfter = retry?.options?.count { com.local.quizassist.core.TextNormalizer.normalizeOption(it.text).isNotEmpty() } ?: 0
+                            if (retry != null && goodAfter > goodBefore) {
+                                RunLog.i("投影行带兜底恢复 ${added.size} 行：${(added + proj).map { it.text }.distinct()}")
+                                snap = retry
+                            }
+                        }
+                    }
+                }
+                // 裁剪位图用完即回收（全屏位图由 ScreenCapture 缓存持有，不可回收）
+                runCatching { crop?.recycle() }
                 snap
             }
         } catch (t: Throwable) {

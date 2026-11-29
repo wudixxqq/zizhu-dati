@@ -51,6 +51,7 @@ class PracticeSession(private val context: Context) {
     private var capture: CaptureCoordinator? = null
     private var panel: FloatingPanel? = null
     private var service: QuizAccessibilityService? = null
+    private var regionOverlay: RegionOverlay? = null
 
     /** 最近一次错误原因，供悬浮窗/诊断展示 */
     @Volatile
@@ -68,6 +69,37 @@ class PracticeSession(private val context: Context) {
         override fun onPause() { controller?.pause(); updatePanelState(FlowState.PAUSED) }
         override fun onResume() { controller?.resume(); updatePanelState(FlowState.IDLE) }
         override fun onStop() = stopPractice()
+        override fun onRegionToggle() = toggleRegion()
+    }
+
+    /**
+     * 识别区域三态切换（面板「区域」按钮）：
+     * 关 → 调（弹出全屏可拖拽/缩放矩形，实时按框内识别，✔ 确认锁定）；
+     * 调 → 关（编辑中再点按钮 = 取消，恢复全屏识别）；
+     * 开 → 关（恢复全屏自动识别）。两种模式互不干扰。
+     */
+    private fun toggleRegion() {
+        val mode = com.local.quizassist.engine.RecognitionRegion.mode
+        if (mode == com.local.quizassist.engine.RecognitionRegion.Mode.OFF) {
+            val dm = context.resources.displayMetrics
+            com.local.quizassist.engine.RecognitionRegion.beginEdit(dm.widthPixels, dm.heightPixels)
+            regionOverlay().showEdit()
+        } else {
+            com.local.quizassist.engine.RecognitionRegion.clear()
+            regionOverlay().hide()
+        }
+        panel?.updateRegionMode(com.local.quizassist.engine.RecognitionRegion.mode)
+    }
+
+    /** ✔ 确认：EDIT → LOCK，遮罩转透传，仅保留边框提示 */
+    private fun regionConfirmed() {
+        com.local.quizassist.engine.RecognitionRegion.lock()
+        regionOverlay()?.showLocked()
+        panel?.updateRegionMode(com.local.quizassist.engine.RecognitionRegion.Mode.LOCK)
+    }
+
+    private fun regionOverlay(): RegionOverlay {
+        return regionOverlay ?: RegionOverlay(context) { regionConfirmed() }.also { regionOverlay = it }
     }
 
     /** 主循环回调 */
@@ -166,6 +198,9 @@ class PracticeSession(private val context: Context) {
         controller = null
         capture?.close()
         capture = null
+        // 区域编辑层随会话回收；识别区域状态保留（重开练习可继续使用）
+        regionOverlay?.hide()
+        regionOverlay = null
         stopForeground()
     }
 
@@ -176,6 +211,9 @@ class PracticeSession(private val context: Context) {
     fun hidePanel() {
         panel?.hide()
         panel = null
+        regionOverlay?.hide()
+        regionOverlay = null
+        com.local.quizassist.engine.RecognitionRegion.clear()
     }
 
     private fun ensurePanel() {

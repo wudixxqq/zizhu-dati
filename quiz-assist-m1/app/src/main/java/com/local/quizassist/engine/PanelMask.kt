@@ -27,11 +27,30 @@ object PanelMask {
             y >= r.top - margin && y <= r.bottom + margin
     }
 
-    /** 剔除悬浮窗区域内的识别行；bounds 为 null 时原样返回 */
+    /**
+     * 自家悬浮层/面板的文本特征——**与边界无关**：区域 LOCK 标签「区域识别中」
+     * 画在区域框上沿外（真机 2026-11-29 13:57 q18：该标签叠在青色进度卡上被 OCR 读成
+     * 「区域识别4」→ 幻影选项 idx=0，扫描带撞上青色卡像素 → 点前校验误判 SELECTED → 误停）。
+     * 保守规则：题干/答案/统计行按前缀识别；其余只拦短行（≤14 字），
+     * 避免误杀真实题目文本（如含「已暂停」字样的长题干）。
+     */
+    fun isOwnUiText(text: String): Boolean {
+        val t = text.replace(" ", "")
+        if (t.isEmpty()) return false
+        if (listOf("题干：", "题干:", "答案：", "答案:", "总题", "✔").any { t.startsWith(it) }) {
+            if (t.startsWith("总题")) return t.contains("匹配率")
+            return true
+        }
+        if (t.length > 14) return false
+        return listOf("区域识别", "拖拽", "确认（再点", "已暂停", "区域:", "区域：").any { t.contains(it) }
+    }
+
+    /** 剔除悬浮窗区域内 + 自家 UI 文本的识别行；bounds 为 null 时仍过滤文本黑名单 */
     fun filterOut(
         lines: List<OcrScreenParser.OcrLine>,
         bounds: RectI?
     ): List<OcrScreenParser.OcrLine> =
-        if (bounds == null) lines
-        else lines.filterNot { isInside(it.center.x, it.center.y, bounds) }
+        lines.filterNot {
+            isOwnUiText(it.text) || (bounds != null && isInside(it.center.x, it.center.y, bounds))
+        }
 }

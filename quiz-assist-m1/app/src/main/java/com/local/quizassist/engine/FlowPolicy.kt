@@ -95,6 +95,29 @@ object FlowPolicy {
     /** 高于此相似度视为同一页（OCR 同页抖动） */
     const val SAME_PAGE_SIMILARITY = 0.90
 
+    /**
+     * 「屏幕未找到答案文字」重试窗口（真机 q7 数字6漏找，2026-11-29 10:25）：
+     * 小程序翻页题干先渲染、选项区异步淡入（实测滞后 ~5s），判定可能读到残缺选项集。
+     * 命中该原因时窗口内重采重判（5 次 × 1.2s = 6s），仍缺才暂停——保守语义不变。
+     */
+    const val ANSWER_MISS_RETRY_TIMES = 5
+    const val ANSWER_MISS_RETRY_INTERVAL_MS = 1200L
+
+    /**
+     * 得分消歧的最小领先差（题干相似度维度）：命中数并列时，
+     * 候选得分差 ≥0.05 才按最高分作答，否则维持「无法唯一确定」暂停。
+     */
+    const val STEM_SCORE_MARGIN = 0.05
+
+    /**
+     * 选项区放大二次识别（ROI）触发判定（docs/stall-loop-investigation.md P0 + 两次扩展）：
+     * ① 选项=0（q28 全漏）；② 存在 ≤2 字短选项（q7 数字6半漏）；
+     * ③ 只有 1 个选项（真机 q41 12:39：B/C 两行并框成「二一、二」，选择题单选项必为坏帧）。
+     */
+    fun needsRoiRecovery(optionTexts: List<String>): Boolean =
+        optionTexts.isEmpty() || optionTexts.size == 1 ||
+            optionTexts.any { it.isNotBlank() && it.length <= 2 }
+
     /** 翻页结果（纯数据，便于单测与给出准确的暂停原因） */
     enum class TurnOutcome {
         /** 已检测到题目变化 */
@@ -152,6 +175,17 @@ object FlowPolicy {
      * 不构成错位证据；坐标缺失（节点路径）无法证明同行 → 保守保留证据。
      * 真·MIUI 错位（点 B 亮了 A）发生在不同行（dy≈100），不会被豁免。
      */
+    /**
+     * 点前校验发现「非目标已被选中」时是否应当暂停（真机 q19/q41/q18 反复误停）：
+     * - 单选题：点前存在非目标选中是**安全状态**——点击目标后单选控件会自动替换
+     *   旧选中；真正的触摸错位由点后校验兜底（目标未点亮/非目标仍点亮 → 暂停）；
+     * - 多选题/判断题：点击目标不会取消其他选中项，维持暂停等人工修正。
+     */
+    fun preClickWrongSelectionPauses(
+        type: com.local.quizassist.core.model.QuestionType,
+        targetsSelected: Boolean
+    ): Boolean = if (targetsSelected) true else type != com.local.quizassist.core.model.QuestionType.SINGLE
+
     fun wrongSelectionEvidence(
         states: List<SelectionDetector.State>,
         targets: List<Int>,

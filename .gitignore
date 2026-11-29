@@ -14,3 +14,6 @@ quiz-assist-m1/local.properties
 .DS_Store
 Thumbs.db
 *.log
+
+keystore.properties
+*.jks

@@ -33,6 +33,8 @@ class FloatingPanel(
         fun onPause()
         fun onResume()
         fun onStop()
+        /** 手动识别区域三态切换（关↔编辑↔锁定） */
+        fun onRegionToggle()
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -46,6 +48,7 @@ class FloatingPanel(
     private var alertBox: View? = null
     private var alertStem: TextView? = null
     private var alertAnswer: TextView? = null
+    private var regionButton: Button? = null
 
     private var layoutParams: WindowManager.LayoutParams? = null
 
@@ -106,6 +109,10 @@ class FloatingPanel(
         alertBox = view.findViewById(R.id.float_alert)
         alertStem = view.findViewById(R.id.float_alert_stem)
         alertAnswer = view.findViewById(R.id.float_alert_answer)
+        regionButton = view.findViewById<Button>(R.id.float_region).apply {
+            setOnClickListener { callbacks.onRegionToggle() }
+        }
+        updateRegionMode(com.local.quizassist.engine.RecognitionRegion.mode)
 
         // 分辨率适配：左列文本上限 = 屏宽 - 按钮区(74dp) - 间隔/内边距(≈46dp)，窄屏动态收紧，
         // 保证右侧「开始/暂停/停止」在任何设备上都完整可见、可点击（长题干挤出屏幕的兜底防线）。
@@ -226,7 +233,7 @@ class FloatingPanel(
         handler.post {
             alertStem?.text = "题干：${AlertText.stem(stem)}"
             alertAnswer?.text = "答案：" +
-                (AlertText.answers(answers, letters) ?: "未知（题库未收录）")
+                (AlertText.answers(answers, letters) ?: "未定（相似题未区分或题库未收录）")
             alertBox?.visibility = View.VISIBLE
         }
     }
@@ -268,6 +275,17 @@ class FloatingPanel(
                 }
             }
             handler.post(tick)
+        }
+    }
+
+    /** 区域按钮三态文案（状态一目了然） */
+    fun updateRegionMode(mode: com.local.quizassist.engine.RecognitionRegion.Mode) {
+        handler.post {
+            regionButton?.text = when (mode) {
+                com.local.quizassist.engine.RecognitionRegion.Mode.OFF -> "区域:关"
+                com.local.quizassist.engine.RecognitionRegion.Mode.EDIT -> "区域:调"
+                com.local.quizassist.engine.RecognitionRegion.Mode.LOCK -> "区域:开"
+            }
         }
     }
 

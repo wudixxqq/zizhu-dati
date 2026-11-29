@@ -67,6 +67,24 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                         "${maxHit}/${chosen.question.answerTexts.size}（其余候选命中更少），按它作答"
                 )
                 chosen.question
+            } else if (winners.size > 1 && maxHit >= 1 && run {
+                    // 命中数并列 → **题干得分维度**消歧（真机 q7 数字题 2026-11-29 10:41）：
+                    // 脏帧题干同时套住两道候选（1.00 精确 + 0.89 误命中），答案命中数又打平
+                    // （其中一道还是「53 ⊃ 5」包含假命中）——旧逻辑直接 PAUSE。
+                    // 得分差 ≥0.05 即认为正题可辨；包含打分本身不能收紧（数字等价修复依赖它），故在消歧层解。
+                    val ranked = winners.sortedByDescending { candidates[it].score }
+                    ranked.size >= 2 &&
+                        candidates[ranked.first()].score - candidates[ranked[1]].score >= FlowPolicy.STEM_SCORE_MARGIN
+                }
+            ) {
+                val best = candidates[winners.sortedByDescending { candidates[it].score }.first()]
+                val secondScore = candidates[winners.sortedByDescending { candidates[it].score }[1]].score
+                RunLog.i(
+                    "得分消歧：候选「${best.question.stem.take(20)}」题干得分 " +
+                        "${String.format(java.util.Locale.US, "%.2f", best.score)} 显著高于次高 " +
+                        "${String.format(java.util.Locale.US, "%.2f", secondScore)}（命中数并列），按它作答"
+                )
+                best.question
             } else {
                 // 无法唯一确定：把候选题干展示出来（附命中数便于排查），请用户对照屏幕判断
                 val detail = candidates.take(3).mapIndexed { i, c ->
@@ -121,6 +139,71 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                 reason, detail,
                 stem = snapshot.stem, answerTexts = question.answerTexts
             )
+        }
+
+        // 并框防御（真机 q41 12:39：OCR 把 B「二」/C「一、二」两行并成一个检测框「二一、二」，
+        // 答案「一、二」经包含通道命中并框 → 点击落在并框中心，实际命中了 B 行）。
+        // 规则：非精确得分命中的选项文字里，若**完整包含题库其他选项的文字** → 判为并框歧义，
+        // 保守暂停并给出正确答案（绝不点并框）。精确命中（1.00）不受影响。
+        if (question.type != com.local.quizassist.core.model.QuestionType.JUDGE) {
+            val merged = screenMatch.matches.firstOrNull { m ->
+                if (m.score >= 0.999) return@firstOrNull false
+                val on = TextNormalizer.normalizeOption(
+                    snapshot.optionTexts.getOrElse(m.optionIndex) { "" }
+                )
+                val ansNorm = TextNormalizer.normalizeOption(m.answerText)
+                if (on.isEmpty() || ansNorm.isEmpty()) return@firstOrNull false
+                val at = on.indexOf(ansNorm)
+                if (at < 0) return@firstOrNull false
+                // 关键：剔除答案文字后的**残余**里仍完整含其他题库选项才算并框——
+                // 直接看 on 会误伤题库语义包含（「甲类物品混放」本就含「物品混放」）。
+                val residual = on.substring(0, at) + on.substring(at + ansNorm.length)
+                question.options.any { bo ->
+                    val bn = TextNormalizer.normalizeOption(bo.text)
+                    bn.isNotEmpty() && bn != ansNorm && residual.contains(bn)
+                }
+            }
+            if (merged != null) {
+                val onText = snapshot.optionTexts.getOrElse(merged.optionIndex) { "" }
+                RunLog.w("并框防御：答案「${merged.answerText}」命中的选项「$onText」含其他选项文字，暂停防错点")
+                return FlowDecision.Pause(
+                    "疑似OCR并框：命中选项含其他选项文字（点击可能落错行），请人工点选正确选项",
+                    listOf("idx=${merged.optionIndex} $onText"),
+                    stem = snapshot.stem, answerTexts = question.answerTexts
+                )
+            }
+        }
+
+        // 包含窃取检测（真机 q41 12:55 二次复现：C 行「一、二」被 rec 整行误读为「—」，
+        // 答案「一、二」经包含通道命中 A 行「二」0.95 → 又错点成「二」）。
+        // 规则：非精确命中的目标行文字若**恰好等于题库中另一个选项**（非答案本身），
+        // 说明该行已被那个选项明确占用，答案不能靠包含偷它 → 保守 PAUSE 给出正确答案。
+        // （q28 数字等价场景不受影响：C 误读「1」不等于任何题库选项原文，仍可命中。）
+        if (question.type != com.local.quizassist.core.model.QuestionType.JUDGE) {
+            val stolen = screenMatch.matches.firstOrNull { m ->
+                if (m.score >= 0.999) return@firstOrNull false
+                val on = TextNormalizer.normalizeOption(
+                    snapshot.optionTexts.getOrElse(m.optionIndex) { "" }
+                )
+                val ansNorm = TextNormalizer.normalizeOption(m.answerText)
+                // 只拦「行是答案的子串」方向（q41：行「二」⊂ 答案「一二」，且行恰为另一选项全文）；
+                // 「答案是行的子串」（共同特征字段：答案「物品混放」⊂ 行「物品混放导致火灾」）
+                // 是 OCR 截断的合法包含形态，由一对一分配处理，不能拦。
+                if (on.isEmpty() || on == ansNorm || !ansNorm.contains(on)) return@firstOrNull false
+                question.options.any { bo ->
+                    val bn = TextNormalizer.normalizeOption(bo.text)
+                    bn.isNotEmpty() && bn != ansNorm && bn == on
+                }
+            }
+            if (stolen != null) {
+                val onText = snapshot.optionTexts.getOrElse(stolen.optionIndex) { "" }
+                RunLog.w("包含窃取防御：答案「${stolen.answerText}」拟点的「$onText」恰为题库其他选项原文，暂停防错点")
+                return FlowDecision.Pause(
+                    "疑似误读错位：目标选项与题库其他选项完全相同（答案行可能未被读出），请人工点选正确选项",
+                    listOf("idx=${stolen.optionIndex} $onText"),
+                    stem = snapshot.stem, answerTexts = question.answerTexts
+                )
+            }
         }
 
         return FlowDecision.Click(
