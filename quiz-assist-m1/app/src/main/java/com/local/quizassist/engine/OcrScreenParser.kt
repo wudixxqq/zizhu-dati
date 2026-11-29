@@ -163,6 +163,15 @@ object OcrScreenParser {
     private val optionBadLabel = Regex("^\\s*[0OoQq]([A-Fa-f])\\s*[.、．:：,，]\\s*(.+)$")
     private val optionPrefixOnly = Regex("^\\s*(?:[0OoQq])?([A-Fa-f])\\s*[.、．:：,，]?\\s*$")
     /**
+     * 复选框误读成任意数字粘在标签前：真机 q46（2026-11-28 14:44）PP-OCR 把 ◯ 读成「7」，
+     * 输出「7A. 观光列车的牵引连接装置…」，既有混淆集 [0OoQq] 不覆盖 → 选项行整条被丢，
+     * 表现为「屏幕未找到答案文字」（文字明明在屏上）。
+     * 只接受「单个数字 + 字母 + **分隔符必须有**」——「1A栋建筑」这类无分隔符的正文不会被误伤。
+     */
+    private val optionDigitLabel = Regex("^\\s*(\\d)([A-Fa-f])\\s*[.、．:：,，]\\s*(.+)$")
+    /** 同上形态的独立字母块（正文缺失）：「7A.」独占一行 */
+    private val optionDigitPrefixOnly = Regex("^\\s*\\d([A-Fa-f])\\s*[.、．:：,，]\\s*$")
+    /**
      * 题干题号前缀：1. / 1、/ 12．
      * 注意：不能包含「数字+冒号」形式，否则状态栏时间「21:03」会被误判为题号，
      * 导致选错题干（实测踩坑）。
@@ -259,13 +268,14 @@ object OcrScreenParser {
                 continue
             }
 
-            // 1) 独立字母块
+            // 1) 独立字母块（含数字粘连形态「7A.」——真机 q46 复选框误读成数字）
             val prefixOnly = optionPrefixOnly.matchEntire(text)
-            if (prefixOnly != null && !isNav(text)) {
+            val digitPrefix = if (prefixOnly == null) optionDigitPrefixOnly.matchEntire(text) else null
+            if ((prefixOnly != null || digitPrefix != null) && !isNav(text)) {
                 // 上一个字母块没等到正文（正文被 OCR 整段漏掉）→ 保留空正文槽位，
                 // 供决策器做「集合补全」推断；直接丢掉会让屏幕选项与题库答案对不上
                 materializePending()
-                pendingLabel = prefixOnly.groupValues[1].uppercase()
+                pendingLabel = (prefixOnly?.groupValues?.get(1) ?: digitPrefix!!.groupValues[1]).uppercase()
                 pendingCenter = line.center
                 continue
             }
@@ -406,6 +416,8 @@ object OcrScreenParser {
     private fun parseOption(text: String): Pair<String?, String>? {
         // 误识标签优先（0A. / OB. / OC.）——否则整行会被当成噪声丢弃
         optionBadLabel.find(text)?.let { return it.groupValues[1].uppercase() to it.groupValues[2].trim() }
+        // 数字粘连标签（7A. / 2B.，分隔符必须有）——真机 q46 复选框误读成「7」
+        optionDigitLabel.find(text)?.let { return it.groupValues[2].uppercase() to it.groupValues[3].trim() }
         optionWithSep.find(text)?.let { return it.groupValues[1].uppercase() to it.groupValues[2].trim() }
         optionWithSpace.find(text)?.let { return it.groupValues[1].uppercase() to it.groupValues[2].trim() }
         return null
