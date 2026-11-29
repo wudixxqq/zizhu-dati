@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">晋开题库答题</string>
-    <string name="a11y_service_label">QuizAssist 练习辅助</string>
+    <string name="a11y_service_label">晋开题库答题</string>
     <string name="a11y_service_desc">仅用于本地练习模式：读取屏幕题目文本并模拟点击选项与「下一题」。不上传任何数据，不会自动提交试卷，可随时在系统中关闭。</string>
 
     <string name="service_label">1. 无障碍服务</string>
     <string name="service_on">● 已开启，可以开始练习</string>
-    <string name="service_off">○ 未开启，请到系统设置中开启「QuizAssist 练习辅助」</string>
+    <string name="service_off">○ 未开启，请到系统设置中开启「晋开题库答题」</string>
     <string name="service_connecting">◐ 已启用，服务正在连接…</string>
     <string name="service_missing">✕ 未检测到无障碍服务，请重新安装</string>
     <string name="service_restricted">✕ 开关被系统限制（侧载安装被 Android 14 拦截）</string>
