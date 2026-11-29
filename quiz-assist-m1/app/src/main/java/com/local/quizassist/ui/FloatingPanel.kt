@@ -147,6 +147,7 @@ class FloatingPanel(
         if (rootView != null) return
         val view = LayoutInflater.from(context).inflate(R.layout.view_floating_panel, null)
         rootView = view
+        appliedButtonCols = 1   // 新视图 = 新 GridLayout（XML columnCount=1），守卫状态同步复位
         contentView = view.findViewById(R.id.float_content)
         buttonsView = view.findViewById(R.id.float_buttons)
         alertBox = view.findViewById(R.id.float_alert)
@@ -351,7 +352,45 @@ class FloatingPanel(
     private fun applyButtonMode(width: Int, height: Int) {
         val grid = buttonsView as? android.widget.GridLayout ?: return
         val cols = if (PanelResize.useGrid(width, height, dp(PanelResize.GRID_MIN_WIDTH_DP), dp(PanelResize.MIN_HEIGHT_DP))) 2 else 1
-        if (grid.columnCount != cols) grid.columnCount = cols
+        setGridColumns(grid, cols)
+    }
+
+    /**
+     * 安全切换按钮排布档位（真机崩溃回归 2026-11-29 20:12）。
+     *
+     * GridLayout 布局时会把自动分配的行列下标**写回**子 View 的 LayoutParams：
+     * 2×2 态下「暂停/区域」列下标=1，此时把 columnCount 从 2 调回 1 会触发框架校验
+     * 「columnCount must be >= 子视图最大列下标」→ IllegalArgumentException 主线程崩溃
+     * （网格态拖回高面板必现；重置 spec 为 UNDEFINED 再改列数在部分 ROM 上仍会被
+     * validate() 按旧列数回写，不可靠）。
+     *
+     * 确定性方案：**列数只增不减**（首次进网格时 1→2 一次，之后不再改），
+     * 档位切换完全通过显式重写每个子 View 的 rowSpec/columnSpec 实现——
+     * 竖排 = 全部列 0、行 0..3；网格 = 行 i/2、列 i%2。显式 spec 不会被自动分配回写覆盖。
+     */
+    /** 已应用的按钮排布列数（档位守卫：无变化绝不触碰 layoutParams，
+     *  否则 布局→setGridColumns→requestLayout→布局 无限循环——真机/Robolectric 均实锤卡死） */
+    private var appliedButtonCols = 1
+
+    internal fun setGridColumns(grid: android.widget.GridLayout, cols: Int) {
+        if (appliedButtonCols == cols && (cols == 1 || grid.columnCount >= 2)) return
+        // 先提列数再写 spec：columnCount 1→2 校验恒安全（旧 spec 列下标 ≤0），
+        // 反过来先写列下标 1 的 spec 会被 onSetLayoutParams 按旧列数 1 当场拒绝（真机崩溃回归 20:12 同源校验）
+        if (cols == 2 && grid.columnCount < 2) grid.columnCount = 2   // 只增不减
+        val n = grid.childCount
+        for (i in 0 until n) {
+            val child = grid.getChildAt(i)
+            val lp = child.layoutParams as? android.widget.GridLayout.LayoutParams ?: continue
+            if (cols == 2) {
+                lp.rowSpec = android.widget.GridLayout.spec(i / 2)
+                lp.columnSpec = android.widget.GridLayout.spec(i % 2)
+            } else {
+                lp.rowSpec = android.widget.GridLayout.spec(i)
+                lp.columnSpec = android.widget.GridLayout.spec(0)
+            }
+            child.layoutParams = lp   // 触发 requestLayout，重排到新档位
+        }
+        appliedButtonCols = cols
     }
 
     // ---------------- 内部尺寸计算 ----------------

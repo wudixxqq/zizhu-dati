@@ -108,6 +108,41 @@ class FloatingPanelTest {
     }
 
     @Test
+    fun `网格态切回竖排不崩溃且重排为单列`() {
+        // 真机崩溃回归（2026-11-29 20:12）：GridLayout 布局时会把自动分配的行列下标写回子 View
+        // LayoutParams，2×2 态下直接 columnCount=1 触发框架校验异常——网格态拖回高面板必现。
+        // setGridColumns 改列数前重置子 View 行列，必须覆盖 2→1 与 1→2→1 往返。
+        val panel = FloatingPanel(context, RecordingCallbacks())
+        panel.show()
+        val grid = panelRoot()!!.findViewById<android.widget.GridLayout>(R.id.float_buttons)
+        val d = context.resources.displayMetrics.density
+        val gw = (156 * d).toInt()
+        val gh = (148 * d).toInt()
+        fun relayout() {
+            grid.measure(
+                View.MeasureSpec.makeMeasureSpec(gw, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(gh, View.MeasureSpec.EXACTLY)
+            )
+            grid.layout(0, 0, gw, gh)
+        }
+
+        panel.setGridColumns(grid, 2)
+        relayout()
+        panel.setGridColumns(grid, 1)    // 旧实现（直接改 columnCount）在这里抛 IllegalArgumentException
+        relayout()
+        val start = grid.findViewById<View>(R.id.float_start)
+        val region = grid.findViewById<View>(R.id.float_region)
+        org.junit.Assert.assertEquals("竖排档四个按钮应同列", start.left, region.left)
+        assertTrue("竖排档区域按钮应在开始按钮下方", region.top > start.top)
+
+        panel.setGridColumns(grid, 2)    // 再回网格：仍须正确排成 2×2
+        relayout()
+        val pause = grid.findViewById<View>(R.id.float_pause)
+        assertTrue("网格档暂停按钮应排到第二列", pause.left > start.left)
+        panel.hide()
+    }
+
+    @Test
     fun `抓手拖拽后窗口尺寸由用户接管`() {
         val panel = FloatingPanel(context, RecordingCallbacks())
         panel.show()
