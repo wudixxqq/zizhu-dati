@@ -461,9 +461,18 @@ object OcrScreenParser {
             return QuestionType.JUDGE
         }
         if (stem.contains("判断题")) return QuestionType.JUDGE
+        // 复选框标记：多选题每行前有方框（□■☐☑✓✔），单选是圆圈（○〇●）。
+        // 真机 q19（2026-11-29）：题干无「哪些/多选题」等特征词 → 误判 SINGLE，
+        // 把题库里的多选真题挡在候选池外 → 答了另一道共享法规长名的单选题。
+        // 标记被 OCR 读出来时按标记判型（比题干关键词更可靠）。
+        val boxMarked = all.any { line -> boxMarker.contains(line.trimStart().firstOrNull() ?: ' ') }
+        if (boxMarked) return QuestionType.MULTIPLE
         if (stem.contains("多选题") || stem.contains("哪些") || stem.contains("下列选项中")
             || stem.contains("正确的有") || stem.contains("包括哪些")
             || stem.contains("有(   )") || stem.contains("正确的是")) return QuestionType.MULTIPLE
         return QuestionType.SINGLE
     }
+
+    /** 多选题复选框标记字符（方框类） */
+    private val boxMarker = "□■☐☑✓✔▣▢▤"
 }

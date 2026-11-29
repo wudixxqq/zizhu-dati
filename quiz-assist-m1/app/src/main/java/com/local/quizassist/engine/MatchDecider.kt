@@ -3,7 +3,9 @@ package com.local.quizassist.engine
 import com.local.quizassist.core.TextNormalizer
 import com.local.quizassist.core.answer.ScreenOptionMatch
 import com.local.quizassist.core.answer.ScreenOptionMatcher
+import com.local.quizassist.core.answer.ScreenMatchResult
 import com.local.quizassist.core.matcher.QuestionMatcher
+import com.local.quizassist.core.model.Question
 import com.local.quizassist.engine.model.FlowDecision
 import com.local.quizassist.engine.model.ScreenSnapshot
 
@@ -27,7 +29,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
             ?: return FlowDecision.Skip
 
         // 命中多道难以区分的题目
-        val question = if (match.ambiguous) {
+        var question = if (match.ambiguous) {
             // 消歧时取**全量**候选（首行相同的一批题覆盖率都是 1.00，正题可能排在很后面，
             // 真机实测同首行可达数十道）；屏幕选项是强过滤条件，全量过滤不会误判。
             // 展示给用户时仍只列前 3 条。
@@ -128,6 +130,22 @@ class MatchDecider(private val matcher: QuestionMatcher) {
         }
 
         if (!screenMatch.isComplete) {
+            // 兜底救援：当前题目的答案文字在屏幕上找不到时，很可能是**匹配到了错的题**
+            // （真机 q19 根因：共享法规长名的两道题，匹配器选中了另一道）。
+            // 屏幕选项是强过滤条件 → 用**全量候选**再找一遍「答案文字确实都在屏幕上」的题。
+            // 只有唯一解才采用；找不到或多个解 → 保持 PAUSE（保守，绝不乱点）。
+            val rescued = rescueByScreenOptions(snapshot, question)
+            if (rescued != null) {
+                RunLog.i(
+                    "候选救援：原命中题答案未出现在屏幕上，改用全量候选中" +
+                        "答案完全匹配的「${rescued.question.stem.take(20)}」"
+                )
+                question = rescued.question
+                screenMatch = rescued.match
+            }
+        }
+
+        if (!screenMatch.isComplete) {
             val reason = when {
                 screenMatch.conflict -> "答案文字命中多个屏幕选项（歧义）"
                 screenMatch.unmatchedAnswers.isNotEmpty() -> "屏幕未找到答案文字：${screenMatch.unmatchedAnswers.joinToString("、")}"
@@ -214,5 +232,50 @@ class MatchDecider(private val matcher: QuestionMatcher) {
             letters = screenMatch.optionIndices
                 .mapNotNull { snapshot.options.getOrNull(it)?.label }.joinToString("")
         )
+    }
+
+    /** 救援结果：候选题 + 它与屏幕选项的匹配结果 */
+    private data class Rescue(val question: Question, val match: ScreenMatchResult)
+
+    /**
+     * 候选救援：当前命中题的答案文字在屏幕上找不到时，用**全量候选**再找一遍
+     * 「答案文字确实完整出现在屏幕上」的题。
+     *
+     * 背景（真机 q19 2026-11-29 16:57）：屏幕 4 个选项（休息室/巡检室/外操室/办公室）
+     * 全部来自题库 id=158（MULTIPLE，答案 ABCD），但匹配器因题干被 OCR 截断 +
+     * 共享法规长名，误选了 id=108（答案「2026.9.30」）→ 屏幕上没有该文字 → PAUSE。
+     *
+     * 屏幕选项是强过滤条件（比题干分数更可靠）：只有**唯一**候选的答案能完整对上屏幕选项时才采用，
+     * 多个解或无解一律保持 PAUSE（保守，绝不乱点）。
+     */
+    private fun rescueByScreenOptions(
+        snapshot: ScreenSnapshot,
+        current: Question
+    ): Rescue? {
+        if (snapshot.optionTexts.isEmpty()) return null
+        // 全量候选（不限题型）：preferType 可能是屏幕题型误判的结果，不能拿它当过滤条件
+        val candidates = matcher.matchCandidates(
+            snapshot.stem, limit = Int.MAX_VALUE, preferType = null
+        )
+        if (candidates.isEmpty()) return null
+
+        val solutions = candidates.mapNotNull { c ->
+            val m = ScreenOptionMatcher.match(
+                type = c.question.type,
+                answerTexts = c.question.answerTexts,
+                screenOptions = snapshot.optionTexts
+            )
+            if (m.isComplete && !m.conflict && m.optionIndices.isNotEmpty()) {
+                Rescue(c.question, m)
+            } else {
+                null
+            }
+        }
+        // 多个解 → 无法确定，不救援（保守暂停）
+        if (solutions.size != 1) return null
+        val r = solutions.first()
+        // 救援结果与当前题相同则无意义
+        if (r.question.stem == current.stem) return null
+        return r
     }
 }

@@ -34,8 +34,9 @@ class QuestionMatcher(
     private class Candidate(val question: Question, val score: Double)
 
     private data class Scores(
-        val full: List<Candidate>,        // 完整相似度（降序）
-        val containing: List<Candidate>   // 完整包含 OCR 题干（覆盖率，降序）
+        val full: List<Candidate>,          // 完整相似度（降序）
+        val containing: List<Candidate>,     // 宽松包含：公共部分可出现在任意位置（降序）
+        val anchored: List<Candidate>       // 锚定包含：公共部分必须在 OCR 题干开头（降序）
     )
 
     private val indexed: List<Pair<String, Question>> =
@@ -44,9 +45,10 @@ class QuestionMatcher(
 
     private val exactIndex: Map<String, Question> = indexed.toMap()
 
-    /** 对给定题干打分，返回两个通道的候选（均按分数降序） */
+    /** 对给定题干打分，返回三个通道的候选（均按分数降序） */
     private fun score(normalized: String, pool: List<Pair<String, Question>> = indexed): Scores {
         val containing = mutableListOf<Candidate>()
+        val anchored = mutableListOf<Candidate>()
         val fullList = pool.map { (s, q) ->
             val lcs = Similarity.lcsLength(normalized, s)
             val full = lcs.toDouble() / maxOf(normalized.length, s.length)
@@ -56,13 +58,22 @@ class QuestionMatcher(
             if (shorter >= minTruncatedLength) {
                 val coverage = lcs.toDouble() / shorter
                 if (coverage >= truncatedCoverage) containing += Candidate(q, coverage)
+
+                // 锚定覆盖率：公共部分必须落在 OCR 题干的**开头**（容忍前几个字符的 OCR 噪声）。
+                // 真机 q19 根因（2026-11-29）：宽松 LCS 允许公共部分出现在任意位置，
+                // 当 OCR 题干比候选题**长**时，「候选内容被套在题干中间」也会算出高覆盖率
+                // → 误命中共享法规长名的另一道题（id=108 答案「2026.9.30」）。
+                val anchoredLcs = Similarity.anchoredLcsLength(normalized, s)
+                val anchoredCoverage = anchoredLcs.toDouble() / shorter
+                if (anchoredCoverage >= truncatedCoverage) anchored += Candidate(q, anchoredCoverage)
             }
             Candidate(q, full)
         }.sortedByDescending { it.score }
 
         return Scores(
             full = fullList,
-            containing = containing.sortedByDescending { it.score }
+            containing = containing.sortedByDescending { it.score },
+            anchored = anchored.sortedByDescending { it.score }
         )
     }
 
@@ -88,8 +99,8 @@ class QuestionMatcher(
 
     private fun matchOn(n: String, pool: List<Pair<String, Question>>): MatchResult? {
         val scores = score(n, pool)
-        // 多道题都完整包含 OCR 题干 → 仅凭这段文字无法区分，任何通道都必须判歧义
-        val multiContaining = scores.containing.size >= 2
+        // 多道题都锚定包含 OCR 题干 → 仅凭这段文字无法区分，必须判歧义
+        val multiContaining = scores.anchored.size >= 2
 
         // 二级：完整相似度
         scores.full.firstOrNull()?.let { top ->
@@ -100,10 +111,12 @@ class QuestionMatcher(
             }
         }
 
-        // 三级：截断容错
-        if (scores.containing.isNotEmpty()) {
-            val top = scores.containing[0]
-            val second = scores.containing.getOrNull(1)?.score ?: -1.0
+        // 三级：截断容错（**锚定**覆盖率）
+        // 只认「公共部分出现在 OCR 题干开头」的候选——真机 q19 根因：
+        // 宽松覆盖率会把「被套在题干中间的共享法规长名」误判成截断容错，答出别的题。
+        if (scores.anchored.isNotEmpty()) {
+            val top = scores.anchored[0]
+            val second = scores.anchored.getOrNull(1)?.score ?: -1.0
             val closeRace = (top.score - second) < ambiguityMargin
             return MatchResult(
                 top.question, top.score, byExact = false,
@@ -126,6 +139,8 @@ class QuestionMatcher(
             indexed.filter { it.second.type == preferType }.ifEmpty { indexed }
         } else indexed
         val scores = score(n, pool)
+        // 候选列表用**宽松**覆盖率：歧义消歧需要看到「差一点」的候选（题库真题可能只差一个字），
+        // 展示给用户的候选越全越好；真正的作答决策走 matchOn 的锚定通道。
         val picked = if (scores.containing.size >= 2) {
             scores.containing
         } else {
