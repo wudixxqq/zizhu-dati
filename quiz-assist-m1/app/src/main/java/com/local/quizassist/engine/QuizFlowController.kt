@@ -51,7 +51,7 @@ class QuizFlowController(
 
     interface Listener {
         fun onState(state: FlowState) {}
-        fun onProgress(stats: QuizStats, currentStem: String) {}
+        fun onProgress(stats: QuizStats, currentStem: String, answer: String) {}
         fun onPause(reason: String) {}
         /** 异常提示（声音+悬浮窗提示区）：题干已识别但答案无法确认/交互异常时回调 */
         fun onAlert(stem: String, answers: List<String>, letters: String, reason: String) {}
@@ -211,6 +211,9 @@ class QuizFlowController(
             var snapshot: ScreenSnapshot = captured
 
             RunLog.i("第 $loopCount 轮：题干=${snapshot.stem.take(28)} | 选项=${snapshot.options.size} | 类型=${snapshot.type}")
+            // 答案预览实时化：本轮快照到手 → 先清掉上一题答案（旧答案比无答案更具误导性），
+            // 决策产出后立即填充（见下方 when 之前的 onProgress）
+            listener?.onProgress(stats, snapshot.stem, AnswerPreview.PENDING)
 
             // ---- MIUI 小窗/分屏：点击会错位（实测点 B 选了 A），必须暂停一切点击 ----
             if (captureCoordinator?.freeformSuspected == true) {
@@ -266,6 +269,9 @@ class QuizFlowController(
                 }
             }
             if (decision !is FlowDecision.NoQuestion) noQuestionStall.reset()
+
+            // 决策一出立即填充答案预览（CLICK=答案 / SKIP=未收录 / Pause=待人工 / NoQuestion=识别中）
+            listener?.onProgress(stats, snapshot.stem, AnswerPreview.from(decision))
 
             when (decision) {
                 is FlowDecision.Click -> {
@@ -357,16 +363,18 @@ class QuizFlowController(
                         )
                     }
                     // P2：NoQuestion 也要刷新面板统计（旧逻辑 continue 跳过 onProgress → 面板数字冻结）
-                    listener?.onProgress(stats, snapshot.stem)
+                    listener?.onProgress(stats, snapshot.stem, AnswerPreview.PENDING)
                     delay(FlowPolicy.LOOP_TICK_MS)
                     continue
                 }
             }
 
-            listener?.onProgress(stats, snapshot.stem)
+            listener?.onProgress(stats, snapshot.stem, AnswerPreview.from(decision))
 
             // ---- TURN：只有答案已确认选中才会到这里 ----
             setState(FlowState.TURNING)
+            // 翻页派发 → 屏幕随时换新题，答案预览立即回到「识别中」（绝不带旧值进新页）
+            listener?.onProgress(stats, snapshot.stem, AnswerPreview.PENDING)
             val outcome = turnPage(service, snapshot, lastStem)
             lastStem = ""
             when (outcome) {
