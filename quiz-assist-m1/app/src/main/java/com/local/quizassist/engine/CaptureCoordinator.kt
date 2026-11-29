@@ -278,6 +278,31 @@ class CaptureCoordinator(
                         }
                     }
                 }
+                // 翻页按钮贴区域底边漏检修复（新设备 2026-11-29 14:42 q5：按钮行底边距
+                // 区域框底边仅 21px，DB 边缘截断效应使主档对按钮行时检时漏（14:42:10 帧整行
+                // 漏检 → 快照无翻页坐标；重采两帧坐标抖动/缺失 → BUTTON_NOT_FOUND）。
+                // 放大 ROI 档探针实测稳定读出「下一题@801,1688」→ 缺翻页坐标时补识别底带。
+                val cur4 = snap
+                if (cur4 != null && cur4.stem.isNotBlank() && !cur4.isSubmitScreen &&
+                    cur4.nextButtonCenter == null && srcBmp.height >= 400
+                ) {
+                    val bandTop = srcBmp.height - 400
+                    val extra = PanelMask.filterOut(
+                        ocr.recognizeOptionsRegion(srcBmp, bandTop, srcBmp.height).let { ls ->
+                            if (dx == 0 && dy == 0) ls
+                            else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                        }, PanelMask.activeBounds
+                    )
+                    if (extra.isNotEmpty()) {
+                        val retry = OcrScreenParser.parse(filtered + extra)
+                        if (retry != null && retry.nextButtonCenter != null &&
+                            retry.options.size >= cur4.options.size
+                        ) {
+                            RunLog.i("区域底带放大补识别恢复翻页坐标 (${retry.nextButtonCenter.x},${retry.nextButtonCenter.y})")
+                            snap = retry
+                        }
+                    }
+                }
                 // 裁剪位图用完即回收（全屏位图由 ScreenCapture 缓存持有，不可回收）
                 runCatching { crop?.recycle() }
                 snap
