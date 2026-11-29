@@ -6,6 +6,8 @@ import com.local.quizassist.engine.model.ScreenSnapshot
 import com.local.quizassist.ocr.OcrRecognizer
 import com.local.quizassist.ocr.ScreenCapture
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
@@ -280,6 +282,14 @@ class CaptureCoordinator(
                 runCatching { crop?.recycle() }
                 snap
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            // withTimeout 的 TimeoutCancellationException 也属此类——任务仍活跃则是**真超时**，
+            // 记 E 并返回 null 让主循环继续；任务已失活才是外部主动取消（停止/解绑），透传不误记
+            // （新设备 13:50 实锤：取消被误报「OCR 识别异常/超时」E 级）
+            if (currentCoroutineContext().isActive) {
+                RunLog.e("OCR 识别异常/超时", ce)
+                null
+            } else throw ce
         } catch (t: Throwable) {
             RunLog.e("OCR 识别异常/超时", t)
             null

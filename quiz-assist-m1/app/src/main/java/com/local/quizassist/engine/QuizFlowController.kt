@@ -91,6 +91,10 @@ class QuizFlowController(
         job = scope.launch(Dispatchers.Default) {
             try {
                 runLoop(service)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                // 用户点「停止」/服务解绑属主动取消：正常结束（finally 记「主循环结束」），
+                // 不是异常——旧版记 E「主循环异常」误导诊断（新设备 14:26 实锤）；重抛保持取消语义
+                throw ce
             } catch (t: Throwable) {
                 // 兜底：主循环异常不能让进程崩掉（会连带断开无障碍服务）
                 RunLog.e("主循环异常: ${t.message}", t)
@@ -632,6 +636,10 @@ class QuizFlowController(
     private suspend fun recapture(service: QuizAccessibilityService): ScreenSnapshot? = try {
         captureCoordinator?.capture()
             ?: NodeScreenParser.parse(withContext(Dispatchers.Main) { service.collectTextLines() })
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        // 真取消由上游判定（capture 内超时已转 null），此处透传不误记 E
+        // （新设备 13:50 实锤：停止操作被误报「重新采集异常」E 级）
+        throw ce
     } catch (t: Throwable) {
         RunLog.e("重新采集异常", t)
         null
