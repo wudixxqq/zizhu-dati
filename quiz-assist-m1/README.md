@@ -209,11 +209,23 @@ ui/
 ├── MainActivity.kt       # 主界面：无障碍引导 + 题库导入(SAF) + 开始练习 + 未收录题入口
 ├── PracticeService.kt    # 前台服务：保持进程存活，承载控制面板
 ├── PracticeSession.kt    # 会话控制器：无障碍服务 ↔ 主循环 ↔ 悬浮窗 ↔ 前台通知
-├── FloatingPanel.kt      # 悬浮窗：开始/暂停/停止/实时状态与统计，可拖动
+├── FloatingPanel.kt      # 悬浮窗：开始/暂停/停止/实时状态与统计，可拖动 + 右下角抓手可缩放
 ├── UnmatchedActivity.kt  # 未收录题管理：查看 / 导出 / 清空
 └── UnmatchedLog.kt       # 未收录题本地日志（应用私有目录，无存储权限）
+engine/
+├── PanelResize.kt        # 悬浮窗尺寸钳制（最小/最大尺寸、屏幕内回移、内容高度底线）纯逻辑
+└── PanelLayout.kt        # 悬浮窗内部布局算术（列宽/统计行数/自然尺寸）纯逻辑
 res/layout/activity_main.xml / activity_unmatched.xml / view_floating_panel.xml
+res/drawable/ic_resize_handle.xml  # 右下角缩放抓手（三道对角线）
 ```
+
+**悬浮窗可缩放**（2026-11-29）
+
+- 右下角标准对角线抓手，拖拽**同时**调整宽高，实时生效；窗口尺寸由 `wrap_content` 改为显式像素宽高。
+- 内部自适应：左列 `width=0dp + weight=1` 跟随窗口宽度换行（`maxWidth` 跟随列宽）；
+  统计区 `maxLines` 按可用高度自适应（窗口变高展示更多统计行）；提示区 `ScrollView` 兜底，答案永不截断。
+- 尺寸下限保证「按钮列 + 状态行 + 统计行」始终完整可见（`PanelResize` / `PanelLayout` 纯逻辑 + JVM 单测）。
+- 用户拖过抓手后尺寸完全由用户接管，不再随内容自动变化；抓手与按钮列不重叠（底部预留 32dp 条带）。
 
 ## 真实数据验证（本机 SDK 构建 + 实跑）
 

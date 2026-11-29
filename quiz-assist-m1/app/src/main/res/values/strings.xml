@@ -28,6 +28,7 @@
 
     <!-- 悬浮窗 -->
     <string name="floating_title">QuizAssist</string>
+    <string name="float_resize_handle">拖拽调整面板大小</string>
     <string name="btn_start">开始</string>
     <string name="btn_resume">继续</string>
     <string name="btn_pause">暂停</string>

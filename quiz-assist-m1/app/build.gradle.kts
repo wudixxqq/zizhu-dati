@@ -62,6 +62,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // Robolectric 需要读取 res/ 资源（悬浮窗布局真实测量用）
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
     kotlinOptions {
         jvmTarget = "17"
     }
@@ -90,6 +95,9 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     // JVM 单测运行环境没有内置 XmlPullParser 实现，Android 真机内置，无需打包
     testImplementation("net.sf.kxml:kxml2:2.3.0")
+    // 悬浮窗布局在 JVM 里真实测量/渲染（无真机也能验证不同尺寸下的展示完整性）
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("androidx.test:core:1.6.1")
     // 桌面版 ONNX Runtime：JVM 单测直接跑真实 PP-OCR 模型（全场景识别回归）
     testImplementation("com.microsoft.onnxruntime:onnxruntime:1.24.3")
 

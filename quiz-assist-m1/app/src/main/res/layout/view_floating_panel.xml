@@ -1,151 +1,196 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   M4 悬浮面板（UI 规范：docs/ui-mockup-floating-panel.html）
-  横向根容器：左列 = 状态/统计/异常提示区；右列 = 开始→暂停→停止 垂直竖排。
+  根容器 = FrameLayout（背景铺满整个悬浮窗；窗口尺寸由 FloatingPanel 以显式像素控制）：
+    · 内容区（横向）：左列 = 状态/统计/异常提示区；右列 = 开始→暂停→停止→区域 竖排按钮
+    · 右下角：尺寸调整拖拽手柄（float_resize_handle）
+
+  可缩放适配要点：
+    · 左列 width=0dp + weight=1 → 宽度跟随窗口宽度自适应；
+      文本在列宽内自动换行（变窄换行、变宽铺开）→ 不横向溢出、不截断
+    · 统计区 maxLines 由运行时按「左列实际可用高度」调整 → 窗口变高展示更多统计行
+    · 异常提示区 weight=1 吃满剩余高度 + ScrollView → 内容再长也只在内部滚动，答案永不截断
+    · 内容区 paddingBottom 预留 32dp 条带给右下角抓手，不遮挡「区域」按钮
 -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="wrap_content"
-    android:layout_height="wrap_content"
-    android:background="#E6202124"
-    android:orientation="horizontal"
-    android:padding="10dp">
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#E6202124">
 
-    <!-- 左列：宽度由「每个 TextView 的 maxWidth + 运行时按屏宽动态收紧」双重封顶
-         （LinearLayout 的 android:maxWidth 不生效——长题干把按钮挤出屏幕的根因） -->
     <LinearLayout
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:orientation="vertical">
+        android:id="@+id/float_content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal"
+        android:paddingLeft="10dp"
+        android:paddingTop="10dp"
+        android:paddingRight="10dp"
+        android:paddingBottom="32dp">
 
-        <TextView
-            android:id="@+id/float_status"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:maxWidth="240dp"
-            android:maxLines="1"
-            android:ellipsize="end"
-            android:text="@string/state_idle"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/float_stats"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:maxWidth="240dp"
-            android:maxLines="3"
-            android:ellipsize="end"
-            android:textColor="#CCCCCC"
-            android:textSize="11sp" />
-
-        <!-- 异常提示区：仅「题干已识别但答案无法确认 / 答案区域交互异常」时可见，附声音提示 -->
+        <!-- 左列：宽度由「窗口宽度 - 按钮列」决定（weight=1），文本在列宽内自动换行 -->
         <LinearLayout
-            android:id="@+id/float_alert"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/bg_float_alert"
-            android:orientation="vertical"
-            android:padding="8dp"
-            android:visibility="gone">
+            android:id="@+id/float_info"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical">
 
             <TextView
+                android:id="@+id/float_status"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="⚠ 需人工处理"
-                android:textColor="#FF9500"
-                android:textSize="11sp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="@string/state_idle"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
-            <!-- 题干：≤50 字（AlertText 截断保证），行数放开保证 50 字完整可见 -->
+            <!-- 统计区：高度按内容自适应；maxLines 由运行时按可用高度调整（变高多显示几行） -->
             <TextView
-                android:id="@+id/float_alert_stem"
+                android:id="@+id/float_stats"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:maxWidth="240dp"
-                android:textColor="#FFD479"
+                android:layout_marginTop="4dp"
+                android:maxLines="3"
+                android:ellipsize="end"
+                android:textColor="#CCCCCC"
+                android:textSize="11sp" />
+
+            <!-- 异常提示区：仅「题干已识别但答案无法确认 / 答案区域交互异常」时可见，附声音提示。
+                 weight=1 吃满左列剩余高度 → 内容再长也只在 ScrollView 内滚动，答案绝不被截断 -->
+            <ScrollView
+                android:id="@+id/float_alert"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="6dp"
+                android:layout_weight="1"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <!-- ScrollView 的直接子 View 必须是 match_parent 宽度；
+                     橙色提示框放在内层，保持「贴合内容」观感 -->
+                <LinearLayout
+                    android:id="@+id/float_alert_inner"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/float_alert_box"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_float_alert"
+                        android:orientation="vertical"
+                        android:padding="8dp">
+
+                        <TextView
+                            android:id="@+id/float_alert_title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="⚠ 需人工处理"
+                            android:textColor="#FF9500"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <!-- 题干：≤50 字（AlertText 截断保证），行数放开保证 50 字完整可见 -->
+                        <TextView
+                            android:id="@+id/float_alert_stem"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:textColor="#FFD479"
+                            android:textSize="12sp" />
+
+                        <!-- 答案：所有正确选项完整展示，不限行数 -->
+                        <TextView
+                            android:id="@+id/float_alert_answer"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:textColor="#7CD97C"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                        <!-- 原因类提示：按展示规则完全移除（2026-11-28） -->
+                    </LinearLayout>
+                </LinearLayout>
+            </ScrollView>
+        </LinearLayout>
+
+        <!-- 功能区：右侧从上到下 开始 / 暂停 / 停止 / 区域。
+             按钮固定高 34dp + 间距 4dp（默认 48dp 最小高导致上下间距过大；34dp 仍满足触控热区下限） -->
+        <LinearLayout
+            android:id="@+id/float_buttons"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:orientation="vertical">
+
+            <Button
+                android:id="@+id/float_start"
+                android:layout_width="74dp"
+                android:layout_height="34dp"
+                android:layout_marginBottom="4dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingLeft="6dp"
+                android:paddingRight="6dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/btn_start"
                 android:textSize="12sp" />
 
-            <!-- 答案：所有正确选项完整展示，不限行数 -->
-            <TextView
-                android:id="@+id/float_alert_answer"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:maxWidth="240dp"
-                android:textColor="#7CD97C"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-            <!-- 原因类提示：按展示规则完全移除（2026-11-28） -->
+            <Button
+                android:id="@+id/float_pause"
+                android:layout_width="74dp"
+                android:layout_height="34dp"
+                android:layout_marginBottom="4dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingLeft="6dp"
+                android:paddingRight="6dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/btn_pause"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/float_stop"
+                android:layout_width="74dp"
+                android:layout_height="34dp"
+                android:layout_marginBottom="4dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingLeft="6dp"
+                android:paddingRight="6dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/btn_stop"
+                android:textSize="12sp" />
+
+            <!-- 手动识别区域开关：区域:关 → 区域:调 → 区域:开（三态循环，默认关=全屏自动识别） -->
+            <Button
+                android:id="@+id/float_region"
+                android:layout_width="74dp"
+                android:layout_height="34dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingLeft="6dp"
+                android:paddingRight="6dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="区域:关"
+                android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 功能区：右侧从上到下 开始 / 暂停 / 停止 / 区域。
-         按钮固定高 34dp + 间距 4dp（默认 48dp 最小高导致上下间距过大；34dp 仍满足触控热区下限） -->
-    <LinearLayout
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
-        android:orientation="vertical">
+    <!-- 尺寸调整手柄：右下角标准抓手（三道对角线），拖拽可同时调整宽高 -->
+    <View
+        android:id="@+id/float_resize_handle"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:layout_gravity="bottom|end"
+        android:background="@drawable/ic_resize_handle"
+        android:contentDescription="@string/float_resize_handle" />
 
-        <Button
-            android:id="@+id/float_start"
-            android:layout_width="74dp"
-            android:layout_height="34dp"
-            android:layout_marginBottom="4dp"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:paddingLeft="6dp"
-            android:paddingRight="6dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="@string/btn_start"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/float_pause"
-            android:layout_width="74dp"
-            android:layout_height="34dp"
-            android:layout_marginBottom="4dp"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:paddingLeft="6dp"
-            android:paddingRight="6dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="@string/btn_pause"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/float_stop"
-            android:layout_width="74dp"
-            android:layout_height="34dp"
-            android:layout_marginBottom="4dp"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:paddingLeft="6dp"
-            android:paddingRight="6dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="@string/btn_stop"
-            android:textSize="12sp" />
-
-        <!-- 手动识别区域开关：区域:关 → 区域:调 → 区域:开（三态循环，默认关=全屏自动识别） -->
-        <Button
-            android:id="@+id/float_region"
-            android:layout_width="74dp"
-            android:layout_height="34dp"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:paddingLeft="6dp"
-            android:paddingRight="6dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="区域:关"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-</LinearLayout>
+</FrameLayout>

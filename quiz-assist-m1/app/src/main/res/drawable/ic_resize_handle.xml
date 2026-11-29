@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  尺寸调整手柄：标准「对角线抓手」图形（Windows / 浏览器右下角同款）。
+  三条由短到长的对角线指向右下角，视觉上明确表达「可拖拽改变尺寸」。
+  32dp 画布与 float_resize_handle 的 32dp 触控区对齐。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+
+    <!-- 外侧最长对角线 -->
+    <path
+        android:pathData="M8,26 L26,8"
+        android:strokeColor="#4DFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round" />
+    <!-- 中间对角线 -->
+    <path
+        android:pathData="M15,26 L26,15"
+        android:strokeColor="#80FFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round" />
+    <!-- 内侧最短对角线 -->
+    <path
+        android:pathData="M22,26 L26,22"
+        android:strokeColor="#B3FFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round" />
+</vector>
