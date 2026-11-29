@@ -6,17 +6,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 悬浮窗尺寸调整回归（2026-11-29）。
+ * 悬浮窗尺寸调整回归（2026-11-29，含持续缩小改造）。
  *
- * 覆盖：宽高同步实时调整、最小/最大尺寸钳制、屏幕内回移、内容高度底线。
+ * 覆盖：宽高同步实时调整、两档最小尺寸钳制（竖排 104×190 / 网格 186×118）、
+ * 档位判据一致性（不跳变）、屏幕内回移、内容高度底线。
  */
 class PanelResizeTest {
 
     private val screenW = 1080
     private val screenH = 1920
     private val margin = 24
-    private val minW = 200
-    private val minH = 190
+    private val minW = 104
+    private val columnMinH = 190
+    private val gridMinW = 186
+    private val gridMinH = 118
     private val maxW = screenW - margin * 2
     private val maxH = screenH - margin * 2
 
@@ -29,7 +32,8 @@ class PanelResizeTest {
         dy: Int = 0
     ) = PanelResize.resize(
         x, y, w, h, dx, dy,
-        minW, minH, maxW, maxH,
+        minW, columnMinH, gridMinW, gridMinH,
+        maxW, maxH,
         screenW, screenH, margin
     )
 
@@ -54,9 +58,80 @@ class PanelResizeTest {
 
     @Test
     fun `不会缩到小于最小尺寸`() {
+        // 起点 (400,300) 宽度已达标 → 猛拖也停在网格最小矩形（两档中的最小面积）
         val r = resize(dx = -9999, dy = -9999)
-        assertEquals(minW, r.width)
-        assertEquals(minH, r.height)
+        assertEquals(gridMinW, r.width)
+        assertEquals(gridMinH, r.height)
+        // 只拖宽度 → 竖排档宽度下限（高度未动，不进网格）
+        val narrow = resize(dx = -9999)
+        assertEquals(minW, narrow.width)
+        assertEquals(300, narrow.height)
+    }
+
+    @Test
+    fun `宽度达标时高度可缩到网格下限`() {
+        // 从 (400,300) 只向下拖：宽度保持 400 ≥186 → 高度一路可缩到 118
+        val r = resize(w = 400, h = 300, dy = -9999)
+        assertEquals(400, r.width)
+        assertEquals(gridMinH, r.height)
+    }
+
+    @Test
+    fun `窄面板向下拖高度停住不跳变`() {
+        // 宽度 150 < 186：高度请求低于竖排下限 → 停在 190，宽度不受影响（无尺寸突变）
+        val r = resize(w = 150, h = 300, dy = -200)
+        assertEquals(150, r.width)
+        assertEquals(columnMinH, r.height)
+    }
+
+    @Test
+    fun `对角持续缩小可达网格最小矩形`() {
+        // 模拟真实拖拽：连续小步（每步 -10px）从 (400,400) 向左上收缩。
+        // 路径：h 先触 190（此时 w≈190 ≥186）→ 进入网格阶段 → w 停 186、h 继续到 118
+        var w = 400
+        var h = 400
+        var maxJump = 0
+        repeat(80) {
+            val r = resize(w = w, h = h, dx = -10, dy = -10)
+            maxJump = maxOf(maxJump, kotlin.math.abs(r.width - w), kotlin.math.abs(r.height - h))
+            w = r.width
+            h = r.height
+        }
+        assertEquals(gridMinW, w)
+        assertEquals(gridMinH, h)
+        // 无跳变：每一步尺寸变化不超过一步拖拽位移 + 钳制余量
+        assertTrue("出现尺寸跳变 maxJump=$maxJump", maxJump <= 12)
+    }
+
+    @Test
+    fun `网格档内收宽度只会停住不会让高度弹回`() {
+        // (186,118) 已是网格最小矩形：继续向左拖宽度 → 宽度停在门槛、高度保持 118（不弹回 190）
+        val r = resize(w = 186, h = 118, dx = -10)
+        assertEquals(gridMinW, r.width)
+        assertEquals(gridMinH, r.height)
+    }
+
+    @Test
+    fun `加宽后向下拖可进入网格档`() {
+        // (104,190) 竖排最小 → 加宽到 250（仍竖排）→ 向下拖：高度可破 190 进入网格
+        val widened = resize(w = 104, h = 190, dx = 146)
+        assertEquals(250, widened.width)
+        assertEquals(columnMinH, widened.height)   // 高度没动，仍是竖排档
+        val shrunk = resize(w = 250, h = 190, dy = -30)
+        assertEquals(160, shrunk.height)           // 已入网格档，无弹回
+    }
+
+    @Test
+    fun `useGrid 判据`() {
+        // 宽度达标 + 高度低于竖排下限 → 网格
+        assertTrue(PanelResize.useGrid(186, 118, gridMinW, columnMinH))
+        assertTrue(PanelResize.useGrid(400, 150, gridMinW, columnMinH))
+        // 宽度不足或高度未破竖排下限 → 竖排
+        assertEquals(false, PanelResize.useGrid(185, 118, gridMinW, columnMinH))
+        assertEquals(false, PanelResize.useGrid(186, 190, gridMinW, columnMinH))
+        // 自洽：resize 钳制后的任何矩形，useGrid 判出的档位都能完整放下四个按钮
+        val r = resize(dx = -9999, dy = -9999)
+        assertTrue(PanelResize.useGrid(r.width, r.height, gridMinW, columnMinH))
     }
 
     @Test
@@ -86,7 +161,7 @@ class PanelResizeTest {
     fun `内容更高时窗口自动增高到内容高度`() {
         // 用户想要 300px，但内容需要 500px → 实际高度取 500（内容不被裁剪）
         val h = PanelResize.effectiveHeight(
-            userHeight = 300, contentHeight = 500, minHeight = minH, maxHeight = maxH
+            userHeight = 300, contentHeight = 500, minHeight = columnMinH, maxHeight = maxH
         )
         assertEquals(500, h)
     }
@@ -95,7 +170,7 @@ class PanelResizeTest {
     fun `内容更矮时保留用户设定的高度`() {
         // 用户放大到 800px，内容只要 200px → 保留用户尺寸（用户可自由放大面板）
         val h = PanelResize.effectiveHeight(
-            userHeight = 800, contentHeight = 200, minHeight = minH, maxHeight = maxH
+            userHeight = 800, contentHeight = 200, minHeight = columnMinH, maxHeight = maxH
         )
         assertEquals(800, h)
     }
@@ -103,15 +178,15 @@ class PanelResizeTest {
     @Test
     fun `高度始终不小于最小高度`() {
         val h = PanelResize.effectiveHeight(
-            userHeight = 10, contentHeight = 10, minHeight = minH, maxHeight = maxH
+            userHeight = 10, contentHeight = 10, minHeight = columnMinH, maxHeight = maxH
         )
-        assertEquals(minH, h)
+        assertEquals(columnMinH, h)
     }
 
     @Test
     fun `高度不超过屏幕可用高度`() {
         val h = PanelResize.effectiveHeight(
-            userHeight = 99999, contentHeight = 99999, minHeight = minH, maxHeight = maxH
+            userHeight = 99999, contentHeight = 99999, minHeight = columnMinH, maxHeight = maxH
         )
         assertEquals(maxH, h)
     }
@@ -126,10 +201,19 @@ class PanelResizeTest {
     }
 
     @Test
-    fun `最小尺寸常量保证按钮列与状态行可见`() {
-        // 按钮列 74dp + 间距 10dp + 内边距 20dp + 文本列最小可视宽 → 最小宽度需 ≥ 200dp
-        assertTrue("最小宽度不足以放下按钮列", PanelResize.MIN_WIDTH_DP >= 200f)
-        // 按钮列 4×34dp + 间距 + 抓手留白 32dp + 内边距 → 最小高度需 ≥ 190dp
-        assertTrue("最小高度不足以放下按钮列", PanelResize.MIN_HEIGHT_DP >= 190f)
+    fun `两档最小尺寸常量的数学依据`() {
+        // 竖排档：按钮列 74+4 + 列间距 10 + 内边距 20 → 宽下限 ≥104dp；
+        //         4×34 + 3×4 间距 + 上内边距 10 + 抓手条带 32 = 190dp → 高下限 ≥190dp
+        assertTrue(PanelResize.MIN_WIDTH_DP >= 104f)
+        assertTrue(PanelResize.MIN_HEIGHT_DP >= 190f)
+        // 网格档：2×(74+4) + 列间距 10 + 内边距 20 = 186dp → 宽门槛 ≥186dp；
+        //         2×34 + 2×4 + 上内边距 10 + 抓手条带 32 = 118dp → 高下限 ≥118dp
+        assertTrue(PanelResize.GRID_MIN_WIDTH_DP >= 186f)
+        assertTrue(PanelResize.GRID_MIN_HEIGHT_DP >= 118f)
+        // 持续缩小能力：两档面积都显著小于旧下限 200×190
+        assertTrue(
+            "网格档面积应小于旧 200×190 下限",
+            PanelResize.GRID_MIN_WIDTH_DP * PanelResize.GRID_MIN_HEIGHT_DP < 200f * 190f
+        )
     }
 }

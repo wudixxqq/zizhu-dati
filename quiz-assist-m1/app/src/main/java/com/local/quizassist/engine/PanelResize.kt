@@ -9,20 +9,36 @@ package com.local.quizassist.engine
  *
  * 最终高度取二者较大值——高度永远不小于内容，否则文字会被裁掉（内容溢出）。
  * 宽度固定为用户目标宽度，文本在列宽内自动换行（不横向溢出）。
+ *
+ * 两档最小尺寸（2026-11-29 持续缩小改造）：
+ * · **竖排档**（按钮 1×4）：宽下限 104dp、高下限 190dp；
+ * · **网格档**（按钮 2×2）：宽下限 186dp、高下限 118dp——高度要低于 190dp 时，
+ *   只要宽度达标（或起点宽度已达标）按钮自动改排 2×2，可继续缩到 118dp；
+ * · 无跳变：任何路径触到另一档门槛时该维度「停住」，尺寸只停不跳（判据见 [resize]）；
+ *   任何时刻四个按钮都完整可见可点——这是两档下限的数学依据（见常量注释）。
  */
 object PanelResize {
 
     /**
-     * 最小宽度（dp）：按钮列 74dp + 列间距 10dp + 面板内边距 20dp = 104dp，
-     * 再留 96dp 给文本列——低于此值右侧按钮列会被挤出屏幕，文本列也无法正常换行展示。
+     * 竖排档最小宽度（dp）：按钮列 74dp + marginEnd 4dp + 列间距 10dp + 面板内边距 20dp ≈ 108dp，
+     * 取 104dp——低于此值按钮列被挤出窗口，文本列压没。
      */
-    const val MIN_WIDTH_DP = 200f
+    const val MIN_WIDTH_DP = 104f
 
     /**
-     * 最小高度（dp）：按钮列 4 个按钮（34dp + 4dp 间距 = 148dp）+ 抓手留白 32dp + 面板内边距 20dp。
-     * 低于此值按钮列会被截断，控制功能不可用。
+     * 竖排档最小高度（dp）：4 个按钮竖排（4×34 + 3×4 = 148dp）+ 抓手条带 32dp + 上内边距 10dp。
+     * 同时是网格档的**切换阈值**：高度低于此值且宽度达标 → 按钮自动改排 2×2。
      */
     const val MIN_HEIGHT_DP = 190f
+
+    /**
+     * 网格档最小宽度（dp）：2×74dp 按钮 + 2×4dp marginEnd + 列间距 10dp + 内边距 20dp = 186dp。
+     * 低于此值 2×2 网格放不下四个按钮（第二列被裁），因此宽度不足时只能保持竖排档。
+     */
+    const val GRID_MIN_WIDTH_DP = 186f
+
+    /** 网格档最小高度（dp）：2×34dp 按钮 + 行间距 4dp×2 + 上内边距 10dp + 抓手条带 32dp = 118dp */
+    const val GRID_MIN_HEIGHT_DP = 118f
 
     /** 面板与屏幕边缘的最小间距（dp） */
     const val SCREEN_MARGIN_DP = 8f
@@ -35,12 +51,22 @@ object PanelResize {
         if (max < min) min else target.coerceIn(min, max)
 
     /**
+     * 按钮区是否应采用 2×2 网格排布：宽度达标且高度低于竖排档下限。
+     * 与 [resize] 的档位判据一致——钳制结果与排布档位永不矛盾。
+     */
+    fun useGrid(width: Int, height: Int, gridMinWidth: Int, columnMinHeight: Int): Boolean =
+        width >= gridMinWidth && height < columnMinHeight
+
+    /**
      * 拖拽右下角手柄后的新矩形。
      *
      * - 尺寸随手指位移 1:1 变化（宽高同步实时调整）；
-     * - 尺寸不小于 [minWidth]/[minHeight]，不超过 [maxWidth]/[maxHeight]；
-     * - 左上角锚定（拖右下角＝右下角跟手变大），触到屏幕边缘时整体回移，
-     *   保证面板完整可见（手柄不会被挤出屏幕）。
+     * - 两档下限：竖排 [minWidth]×[minHeight]；网格 [gridMinWidth]×[gridMinHeight]；
+     * - 档位判据（目标高度低于竖排下限，且目标宽度或**起点宽度**达标——起点已够宽时
+     *   单纯下拖也能进网格）；
+     * - 无跳变保证：网格阶段继续收窄 → 宽度停在门槛（不弹高度）；竖排阶段下拖不够宽 →
+     *   高度停在 190（不弹宽度）。任何拖拽路径都只「停」不「跳」；
+     * - 不超过 [maxWidth]/[maxHeight]，触到屏幕边缘时整体回移，保证面板完整可见。
      */
     fun resize(
         startX: Int,
@@ -51,14 +77,19 @@ object PanelResize {
         dy: Int,
         minWidth: Int,
         minHeight: Int,
+        gridMinWidth: Int,
+        gridMinHeight: Int,
         maxWidth: Int,
         maxHeight: Int,
         screenWidth: Int,
         screenHeight: Int,
         margin: Int
     ): Rect {
-        val w = clampSize(startWidth + dx, minWidth, maxWidth)
-        val h = clampSize(startHeight + dy, minHeight, maxHeight)
+        val wReq = startWidth + dx
+        val hReq = startHeight + dy
+        val grid = hReq < minHeight && (wReq >= gridMinWidth || startWidth >= gridMinWidth)
+        val w = clampSize(wReq, if (grid) maxOf(minWidth, gridMinWidth) else minWidth, maxWidth)
+        val h = clampSize(hReq, if (grid) gridMinHeight else minHeight, maxHeight)
         val x = startX.coerceIn(0, (screenWidth - margin - w).coerceAtLeast(0))
         val y = startY.coerceIn(0, (screenHeight - margin - h).coerceAtLeast(0))
         return Rect(x, y, w, h)

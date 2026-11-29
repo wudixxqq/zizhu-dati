@@ -117,19 +117,23 @@
             </ScrollView>
         </LinearLayout>
 
-        <!-- 功能区：右侧从上到下 开始 / 暂停 / 停止 / 区域。
-             按钮固定高 34dp + 间距 4dp（默认 48dp 最小高导致上下间距过大；34dp 仍满足触控热区下限） -->
-        <LinearLayout
+        <!-- 功能区：默认竖排 开始 / 暂停 / 停止 / 区域（columnCount=1）。
+             按钮固定高 34dp + 间距 4dp（默认 48dp 最小高导致上下间距过大；34dp 仍满足触控热区下限）。
+             持续缩小改造：容器改 GridLayout——高度低于竖排下限且宽度达标时，
+             运行时把 columnCount 切到 2（2×2 网格），四个按钮始终完整可点（FloatingPanel.applyButtonMode）。
+             marginEnd=4dp 为网格档列间距（竖排档只多出 4dp 透明边距，无视觉差异）。 -->
+        <GridLayout
             android:id="@+id/float_buttons"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
-            android:orientation="vertical">
+            android:columnCount="1">
 
             <Button
                 android:id="@+id/float_start"
                 android:layout_width="74dp"
                 android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
                 android:layout_marginBottom="4dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
@@ -144,6 +148,7 @@
                 android:id="@+id/float_pause"
                 android:layout_width="74dp"
                 android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
                 android:layout_marginBottom="4dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
@@ -158,6 +163,7 @@
                 android:id="@+id/float_stop"
                 android:layout_width="74dp"
                 android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
                 android:layout_marginBottom="4dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
@@ -168,11 +174,13 @@
                 android:text="@string/btn_stop"
                 android:textSize="12sp" />
 
-            <!-- 手动识别区域开关：区域:关 → 区域:调 → 区域:开（三态循环，默认关=全屏自动识别） -->
+            <!-- 手动识别区域开关：区域:关 → 区域:调 → 区域:开（三态循环，默认关=全屏自动识别）。
+                 网格档里它是 2×2 的最后一个（右下），不加底部边距以保持网格高度下限计算成立 -->
             <Button
                 android:id="@+id/float_region"
                 android:layout_width="74dp"
                 android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
                 android:paddingLeft="6dp"
@@ -181,7 +189,7 @@
                 android:insetBottom="0dp"
                 android:text="区域:关"
                 android:textSize="12sp" />
-        </LinearLayout>
+        </GridLayout>
     </LinearLayout>
 
     <!-- 尺寸调整手柄：右下角标准抓手（三道对角线），拖拽可同时调整宽高 -->

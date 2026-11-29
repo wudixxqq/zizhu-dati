@@ -33,7 +33,9 @@ import com.local.quizassist.engine.model.QuizStats
  * · 窗口尺寸由 wrap_content 改为**显式像素宽高**（抓手拖拽是尺寸的唯一来源）；
  * · 用户未接管时尺寸跟随内容（保留改造前观感），拖过抓手后完全由用户接管；
  * · 内部自适应：左列 width=0dp+weight=1 跟随窗口宽度换行（变窄换行、变宽铺开）；
- *   统计行数按剩余高度自适应；提示区 ScrollView 兜底 → 内容永不截断/溢出。
+ *   统计行数按剩余高度自适应；提示区 ScrollView 兜底 → 内容永不截断/溢出；
+ * · 按钮区两档排布（持续缩小）：竖排 1×4 为默认；高度拖过竖排下限（190dp）且宽度
+ *   ≥186dp 时自动改排 2×2 网格，可继续缩到 186×118dp——任何尺寸下四个按钮完整可点。
  */
 @SuppressLint("InflateParams")
 class FloatingPanel(
@@ -304,14 +306,17 @@ class FloatingPanel(
             changed = true
         }
 
+        // 按钮排布档位同步（内容驱动路径恒为竖排；此处兜底覆盖任何尺寸来源）
+        applyButtonMode(lp.width, lp.height)
+
         if (changed) runCatching { windowManager.updateViewLayout(v, lp) }
         reportBounds(v)
     }
 
     /**
-     * 拖拽调整尺寸：宽高同步实时变化。
-     * 尺寸钳制在 [最小值, 最大值] 内，窗口整体始终留在屏幕内。
-     * 用户接管后窗口不再随内容自动变化；提示区内容靠 ScrollView 滚动展示，绝不截断。
+     * 拖拽调整尺寸：宽高同步实时变化，高度下限按宽度分档（见 PanelResize 注释）。
+     * 窗口整体始终留在屏幕内；用户接管后窗口不再随内容自动变化；
+     * 提示区内容靠 ScrollView 滚动展示，绝不截断。
      */
     private fun applyResize(dx: Int, dy: Int) {
         val v = rootView ?: return
@@ -322,6 +327,7 @@ class FloatingPanel(
             resizeStartX, resizeStartY, resizeStartWidth, resizeStartHeight,
             dx, dy,
             dp(PanelResize.MIN_WIDTH_DP), dp(PanelResize.MIN_HEIGHT_DP),
+            dp(PanelResize.GRID_MIN_WIDTH_DP), dp(PanelResize.GRID_MIN_HEIGHT_DP),
             dm.widthPixels - margin * 2, dm.heightPixels - margin * 2,
             dm.widthPixels, dm.heightPixels, margin
         )
@@ -330,8 +336,20 @@ class FloatingPanel(
         lp.y = rect.y
         lp.width = rect.width
         lp.height = rect.height
+        applyButtonMode(rect.width, rect.height)
         runCatching { windowManager.updateViewLayout(v, lp) }
         reportBounds(v)
+    }
+
+    /**
+     * 按钮排布档位：高度低于竖排下限且宽度够放 2×2 网格 → columnCount=2，否则竖排 1 列。
+     * 判据与 PanelResize.minHeightFor 一致（宽度），钳制结果与档位永不矛盾。
+     * 只在 handler 队列（布局外）调用，columnCount 变化触发的重布局不会再回调到这里自激。
+     */
+    private fun applyButtonMode(width: Int, height: Int) {
+        val grid = buttonsView as? android.widget.GridLayout ?: return
+        val cols = if (PanelResize.useGrid(width, height, dp(PanelResize.GRID_MIN_WIDTH_DP), dp(PanelResize.MIN_HEIGHT_DP))) 2 else 1
+        if (grid.columnCount != cols) grid.columnCount = cols
     }
 
     // ---------------- 内部尺寸计算 ----------------

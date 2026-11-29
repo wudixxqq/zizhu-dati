@@ -36,7 +36,7 @@ class FloatingPanelLayoutTest {
         LayoutInflater.from(context).inflate(R.layout.view_floating_panel, null)
 
     private fun infoColumn(root: View): LinearLayout = root.findViewById(R.id.float_info)
-    private fun buttonsColumn(root: View): LinearLayout = root.findViewById(R.id.float_buttons)
+    private fun buttonsColumn(root: View): android.widget.GridLayout = root.findViewById(R.id.float_buttons)
     private fun statsText(root: View): TextView = root.findViewById(R.id.float_stats)
     private fun statusText(root: View): TextView = root.findViewById(R.id.float_status)
     private fun alertBox(root: View): ScrollView = root.findViewById(R.id.float_alert)
@@ -213,6 +213,34 @@ class FloatingPanelLayoutTest {
         // 按钮列 4 个按钮全部在窗口内
         assertTrue("按钮列应完整可见", buttons.height <= minH)
         assertTrue("按钮列宽度不应超出窗口", buttons.width <= minW)
+    }
+
+    @Test
+    fun `网格下限尺寸下四个按钮仍完整可见`() {
+        // 持续缩小改造：高度破竖排下限后按钮改排 2×2，网格最小矩形内四个按钮仍全部可点
+        val root = inflate()
+        val buttons = buttonsColumn(root)
+        val density = context.resources.displayMetrics.density
+        val w = (PanelResize.GRID_MIN_WIDTH_DP * density).toInt()
+        val h = (PanelResize.GRID_MIN_HEIGHT_DP * density).toInt()
+        buttons.columnCount = 2   // 模拟 FloatingPanel.applyButtonMode 的档位切换
+        layout(root, w, h)
+        for (id in listOf(R.id.float_start, R.id.float_pause, R.id.float_stop, R.id.float_region)) {
+            val b = root.findViewById<View>(id)
+            assertTrue("按钮 $id 尺寸为 0", b.width > 0 && b.height > 0)
+            assertTrue("按钮 $id 超出窗口右缘（right=${b.right} > $w）", b.right <= w)
+            assertTrue("按钮 $id 超出窗口下缘（bottom=${b.bottom} > $h）", b.bottom <= h)
+        }
+        // 2×2：首尾按钮分居两行两列（纵向不再需要 148dp 的竖排空间）
+        val start = root.findViewById<View>(R.id.float_start)
+        val region = root.findViewById<View>(R.id.float_region)
+        assertTrue("网格档应比竖排矮", region.bottom - start.top < (148 * density).toInt())
+    }
+
+    @Test
+    fun `竖排档默认 columnCount 为 1 保持原排布`() {
+        val root = inflate()
+        assertEquals("默认应为竖排 1 列", 1, buttonsColumn(root).columnCount)
     }
 
     @Test
