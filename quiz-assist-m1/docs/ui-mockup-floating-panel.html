@@ -87,9 +87,8 @@
         <div class="stats">总题 53｜已答 52｜跳过 0｜歧义 1｜匹配率 98%</div>
         <div class="alert">
           <span class="tag">需人工</span>
-          <div class="row"><span class="k">题干：</span><span class="stem">28.构成（）级重大危险源危险化学品罐区各储罐进、出液相<em class="trunc">…（截，共47字）</em></span></div>
+          <div class="row"><span class="k">题干：</span><span class="stem">28.构成（）级重大危险源危险化学品罐区各储罐进、出液相物料管道未实现紧急切断功能或功能失</span></div>
           <div class="row"><span class="k">答案：</span><span class="ans">一、二　（C）</span></div>
-          <div class="why">原因：屏幕未找到答案文字（选项识别为「1」）</div>
         </div>
       </div>
       <div class="right">
@@ -110,9 +109,8 @@
         <div class="stats">总题 53｜已答 52｜跳过 0｜歧义 1｜匹配率 98%</div>
         <div class="alert">
           <span class="tag">需人工</span>
-          <div class="row"><span class="k">题干：</span><span class="stem">90.以下哪些关于特殊作业的条款，属于《化工和危险化学品<em class="trunc">…（截，共52字）</em></span></div>
-          <div class="row"><span class="k">答案：</span><span class="ans">受限空间作业未连续监测…/动火作业…气体分析/…升级管理/…视频监控（ABCD）</span></div>
-          <div class="why">原因：点击错位，非目标选项被选中 idx=4「题」</div>
+          <div class="row"><span class="k">题干：</span><span class="stem">90.以下哪些关于特殊作业的条款，属于《化工和危险化学品生产经营企业重大生产安全事故隐患判定</span></div>
+          <div class="row"><span class="k">答案：</span><span class="ans">受限空间作业未连续监测可燃气体、有毒气体及氧气浓度/动火作业或受限空间作业未按要求进行气体分析/动火作业未按GB 30871的要求进行升级管理/特级动火作业未实现全过程视频监控（ABCD）</span></div>
         </div>
       </div>
       <div class="right">
@@ -138,11 +136,11 @@
   </tr>
   <tr>
     <td>题干截断</td>
-    <td><code>stem.take(50)</code>，&gt;50 字追加「…」；题号前缀（如「28.」）保留计数。<br>布局防线：左列每个 TextView 独立 <code>maxWidth</code>（LinearLayout 的 maxWidth 不生效，为按钮被挤出屏幕的根因）+ 运行时按屏宽动态收紧 = 屏宽−140dp，按钮区任何分辨率下完整可见。</td>
+    <td><code>stem.take(50)</code>——严格 ≤50 字，超出部分<b>直接截断忽略</b>（不加后缀）。<b>原因类提示完全不展示</b>（2026-11-28 规则更新）。<br>布局防线：左列每个 TextView 独立 <code>maxWidth</code>（LinearLayout 的 maxWidth 不生效，为按钮被挤出屏幕的根因）+ 运行时按屏宽动态收紧 = 屏宽−140dp，按钮区任何分辨率下完整可见。</td>
   </tr>
   <tr>
     <td>答案展示</td>
-    <td>题库 <code>answerTexts</code> 原文（多选「/」分隔，单条 &gt;12 字截断加「…」），并附屏幕推断字母（如「（C）」「（ABCD）」）。</td>
+    <td>题库 <code>answerTexts</code> <b>全部完整展示，不得截断遗漏</b>（多选「/」分隔，不限行数），并附屏幕推断字母（如「（C）」「（ABCD）」）。</td>
   </tr>
   <tr>
     <td>布局改动</td>

@@ -46,7 +46,6 @@ class FloatingPanel(
     private var alertBox: View? = null
     private var alertStem: TextView? = null
     private var alertAnswer: TextView? = null
-    private var alertReason: TextView? = null
 
     private var layoutParams: WindowManager.LayoutParams? = null
 
@@ -107,14 +106,13 @@ class FloatingPanel(
         alertBox = view.findViewById(R.id.float_alert)
         alertStem = view.findViewById(R.id.float_alert_stem)
         alertAnswer = view.findViewById(R.id.float_alert_answer)
-        alertReason = view.findViewById(R.id.float_alert_reason)
 
         // 分辨率适配：左列文本上限 = 屏宽 - 按钮区(74dp) - 间隔/内边距(≈46dp)，窄屏动态收紧，
         // 保证右侧「开始/暂停/停止」在任何设备上都完整可见、可点击（长题干挤出屏幕的兜底防线）。
         val dm = context.resources.displayMetrics
         val textMaxDp = (dm.widthPixels / dm.density - 140f).coerceAtLeast(100f)
         val textMaxPx = (textMaxDp * dm.density).toInt()
-        listOf(statusText, statsText, alertStem, alertAnswer, alertReason)
+        listOf(statusText, statsText, alertStem, alertAnswer)
             .forEach { it?.maxWidth = textMaxPx }
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -219,7 +217,9 @@ class FloatingPanel(
     }
 
     /**
-     * 异常提示：声音（双短 beep ×3）+ 提示区展示题干/答案/原因。
+     * 异常提示区展示规则（2026-11-28 更新）：
+     * ① 原因类内容完全不展示；② 题干严格 ≤50 字直接截断；
+     * ③ 所有正确答案完整展示；声音由暂停/错误口统一触发（playAlertTone）。
      * 触发方 = QuizFlowController.onAlert（答案无法确认 / 答案区域交互异常 / 停滞）。
      */
     fun showAlert(stem: String, answers: List<String>, letters: String, reason: String) {
@@ -227,7 +227,6 @@ class FloatingPanel(
             alertStem?.text = "题干：${AlertText.stem(stem)}"
             alertAnswer?.text = "答案：" +
                 (AlertText.answers(answers, letters) ?: "未知（题库未收录）")
-            alertReason?.text = "原因：${reason.take(60)}"
             alertBox?.visibility = View.VISIBLE
         }
     }

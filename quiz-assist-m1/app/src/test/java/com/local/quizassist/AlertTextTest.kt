@@ -15,10 +15,11 @@ class AlertTextTest {
     }
 
     @Test
-    fun `题干超50字截断加省略号`() {
+    fun `题干超50字直接截断不加后缀`() {
         val s = "90.以下哪些关于特殊作业的条款，属于《化工和危险化学品生产经营企业重大生产安全事故隐患判定标准》中规定的重大生产安全事故隐患？"
         val out = AlertText.stem(s)
-        assertEquals(s.take(50) + "…", out)
+        assertEquals(s.take(50), out)
+        assertEquals("严格 ≤50 字", 50, out.length)
     }
 
     @Test
@@ -26,7 +27,7 @@ class AlertTextTest {
         val s50 = "一".repeat(50)
         val s51 = "一".repeat(51)
         assertEquals(s50, AlertText.stem(s50))
-        assertEquals(s50 + "…", AlertText.stem(s51))
+        assertEquals(s50, AlertText.stem(s51))
     }
 
     @Test
@@ -42,10 +43,11 @@ class AlertTextTest {
     }
 
     @Test
-    fun `单条答案超12字截短`() {
-        val long = "受限空间作业未连续监测可燃气体、有毒气体及氧气浓度" // 23 字
-        val out = AlertText.answers(listOf(long), "A")!!
-        assertEquals(long.take(12) + "…（A）", out)
+    fun `所有正确答案完整展示不截断`() {
+        val a1 = "受限空间作业未连续监测可燃气体、有毒气体及氧气浓度" // 23 字
+        val a2 = "动火作业或受限空间作业未按要求进行气体分析"
+        val out = AlertText.answers(listOf(a1, a2), "AB")!!
+        assertEquals("$a1/$a2（AB）", out)
     }
 
     @Test
@@ -56,6 +58,5 @@ class AlertTextTest {
     @Test
     fun `规范常量`() {
         assertEquals(50, AlertText.STEM_MAX)
-        assertEquals(12, AlertText.ANSWER_ITEM_MAX)
     }
 }

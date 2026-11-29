@@ -59,39 +59,27 @@
                 android:textSize="11sp"
                 android:textStyle="bold" />
 
+            <!-- 题干：≤50 字（AlertText 截断保证），行数放开保证 50 字完整可见 -->
             <TextView
                 android:id="@+id/float_alert_stem"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:maxWidth="240dp"
-                android:maxLines="2"
-                android:ellipsize="end"
                 android:textColor="#FFD479"
                 android:textSize="12sp" />
 
+            <!-- 答案：所有正确选项完整展示，不限行数 -->
             <TextView
                 android:id="@+id/float_alert_answer"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:maxWidth="240dp"
-                android:maxLines="2"
-                android:ellipsize="end"
                 android:textColor="#7CD97C"
                 android:textSize="12sp"
                 android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/float_alert_reason"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:maxWidth="240dp"
-                android:maxLines="2"
-                android:ellipsize="end"
-                android:textColor="#F4896B"
-                android:textSize="11sp" />
+            <!-- 原因类提示：按展示规则完全移除（2026-11-28） -->
         </LinearLayout>
     </LinearLayout>
 

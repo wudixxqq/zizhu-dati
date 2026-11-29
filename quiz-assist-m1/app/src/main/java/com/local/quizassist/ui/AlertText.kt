@@ -8,21 +8,17 @@ package com.local.quizassist.ui
 object AlertText {
 
     const val STEM_MAX = 50
-    const val ANSWER_ITEM_MAX = 12
 
-    /** 题干：≤50 字原样；超长截断加省略号 */
-    fun stem(s: String): String =
-        if (s.length <= STEM_MAX) s else s.take(STEM_MAX) + "…"
+    /** 题干：严格 ≤50 字——超出部分直接截断忽略（不加任何后缀，保证总长不超上限） */
+    fun stem(s: String): String = s.take(STEM_MAX)
 
     /**
-     * 答案：题库文字答案（多选「/」分隔，单条 >12 字截短）+ 屏幕推断字母（如「（C）」）。
+     * 答案：**完整展示所有正确选项，不得截断**（多选「/」分隔）+ 屏幕推断字母（如「（ACD）」）。
      * 无答案数据（未收录/题干歧义）返回 null → 提示区显示「未知（题库未收录）」由调用方兜底。
      */
     fun answers(list: List<String>, letters: String): String? {
         if (list.isEmpty()) return null
-        val body = list.joinToString("/") {
-            if (it.length <= ANSWER_ITEM_MAX) it else it.take(ANSWER_ITEM_MAX) + "…"
-        }
+        val body = list.joinToString("/")
         return if (letters.isNotEmpty()) "$body（$letters）" else body
     }
 }
