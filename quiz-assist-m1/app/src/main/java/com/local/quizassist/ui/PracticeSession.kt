@@ -111,9 +111,9 @@ class PracticeSession(private val context: Context) {
 
         override fun onProgress(stats: QuizStats, currentStem: String, answer: String) {
             lastStats = stats
-            // 运行态第二行 = 当前题干预览（30 字截断，与异常提示区同规格）+ 答案预览。
+            // 运行态第二行 = 当前题干预览（30 字截断，与异常提示区同规格）+ 答案预览（绿色段）。
             // 答案与题干严格同轮配对：翻页/新题识别期显示「识别中…」，决策产出一瞬填充（AnswerPreview）。
-            panel?.updateStats(stats, AlertText.stem(currentStem) + "｜答案：" + answer)
+            panel?.updateStatsWithAnswer(stats, currentStem, answer)
         }
 
         override fun onPause(reason: String) {

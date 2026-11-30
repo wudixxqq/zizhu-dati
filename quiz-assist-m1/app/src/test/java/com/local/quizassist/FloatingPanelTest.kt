@@ -144,6 +144,32 @@ class FloatingPanelTest {
     }
 
     @Test
+    fun `运行态答案预览段为绿色且只覆盖答案段`() {
+        val panel = FloatingPanel(context, RecordingCallbacks())
+        panel.show()
+        panel.updateStatsWithAnswer(QuizStats(total = 5, answered = 3), "题干预览文字", "A/B/C/D")
+        ShadowLooper.idleMainLooper()
+        val stats = panelRoot()!!.findViewById<TextView>(R.id.float_stats)
+        val text = stats.text
+        // TextView 默认 BufferType.NORMAL 会把传入的 SpannableString 拷成 Spanned 缓冲——断言按接口取
+        assertTrue("应为 Spanned 以局部分色", text is android.text.Spanned)
+        val spans = (text as android.text.Spanned).getSpans(
+            0, text.length, android.text.style.ForegroundColorSpan::class.java
+        )
+        assertEquals("答案段应恰好一个着色 Span", 1, spans.size)
+        val span = spans[0]
+        assertEquals(
+            "着色范围必须正好是「答案：…」段",
+            "答案：A/B/C/D",
+            text.subSequence(text.getSpanStart(span), text.getSpanEnd(span)).toString()
+        )
+        assertEquals("绿色 #7CD97C", 0xFF7CD97C.toInt(), span.foregroundColor)
+        // 题干段不在着色范围内（保持原色）
+        assertTrue("题干预览不应被着色", text.toString().indexOf("题干预览文字") < text.getSpanStart(span))
+        panel.hide()
+    }
+
+    @Test
     fun `按钮状态高亮随 FlowState 切换且互不残留`() {
         val panel = FloatingPanel(context, RecordingCallbacks())
         panel.show()

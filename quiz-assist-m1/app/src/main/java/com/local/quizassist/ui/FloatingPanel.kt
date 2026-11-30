@@ -173,7 +173,7 @@ class FloatingPanel(
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-        // 默认尺寸规范（2026-11-30）：贴顶 y=0 无间隙、横向最大可用、纵向固定 400px。
+        // 默认尺寸规范（2026-11-30）：贴顶 y=0 无间隙、横向最大可用、纵向固定 425px。
         // 尺寸与内容测量解耦——修复「统计/提示文字变短 → 面板异常缩小」。
         val def = PanelResize.defaultSize(
             dm.widthPixels, dm.heightPixels, DEFAULT_HEIGHT_PX, margin, dp(PanelResize.GRID_MIN_HEIGHT_DP)
@@ -285,7 +285,7 @@ class FloatingPanel(
         var changed = false
 
         if (!userResized) {
-            // 未接管时保持默认规范尺寸（横向最大可用 × 纵向固定 400px）——与内容测量解耦，
+            // 未接管时保持默认规范尺寸（横向最大可用 × 纵向固定 425px）——与内容测量解耦，
             // 杜绝「文字变短 → 面板异常缩小」。defaultSize 是屏幕尺寸的确定函数，重算稳定不震荡。
             // **只校正尺寸，绝不碰 x/y**：位置归拖拽管，几何同步拉位置会毁掉用户拖放结果。
             val def = PanelResize.defaultSize(
@@ -709,6 +709,25 @@ class FloatingPanel(
         }
     }
 
+    /**
+     * 运行态第二行 = 题干预览 + 答案预览。答案段用绿色（与异常提示区答案同色 #7CD97C），
+     * 仅给「｜答案：…」这一段套色，题干/统计文字保持原色不变。
+     */
+    fun updateStatsWithAnswer(stats: QuizStats, stemPreview: String, answer: String) {
+        handler.post {
+            val head = "${stats}\n${AlertText.stem(stemPreview)}｜"
+            val tail = "答案：${answer.take(60)}"
+            val sb = android.text.SpannableString(head + tail)
+            sb.setSpan(
+                android.text.style.ForegroundColorSpan(ANSWER_GREEN),
+                head.length, sb.length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            statsText?.text = sb
+            syncGeometryAsync()
+        }
+    }
+
     companion object {
         /** 统计行数下限（与改造前的 maxLines=3 保持一致） */
         private const val MIN_STATS_LINES = 3
@@ -719,8 +738,8 @@ class FloatingPanel(
         /** 按钮列宽度（dp）——布局里固定 74dp */
         private const val BUTTONS_WIDTH_DP = 74f
 
-        /** 默认窗口高度（px，需求指定固定 400px）；横向宽度取屏幕最大可用值 */
-        private const val DEFAULT_HEIGHT_PX = 400
+        /** 默认窗口高度（px，需求指定固定 425px）；横向宽度取屏幕最大可用值 */
+        private const val DEFAULT_HEIGHT_PX = 425
 
         /** 状态高亮色：运行=绿 / 暂停=黄 / 停止=红（Material 500 系，深色底上对比充足） */
         val TINT_RUNNING: android.content.res.ColorStateList =
@@ -729,5 +748,8 @@ class FloatingPanel(
             android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#F9A825"))
         val TINT_STOPPED: android.content.res.ColorStateList =
             android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#E53935"))
+
+        /** 运行态答案预览绿色（与异常提示区答案同色） */
+        private val ANSWER_GREEN = android.graphics.Color.parseColor("#7CD97C")
     }
 }
