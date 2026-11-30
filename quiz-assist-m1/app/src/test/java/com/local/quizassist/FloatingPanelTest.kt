@@ -197,12 +197,12 @@ class FloatingPanelTest {
         val beforeH = lp.height
         assertTrue("初始宽度应为显式像素值", beforeW > 0)
 
-        // MotionEvent.obtain(downTime, eventTime, action, x, y, metaState)
+        // 默认宽度已是「X 轴最大可用值」，向外拖会被上限钳住；向内拖（缩小）才反映真实的接管调整。
         handle.dispatchTouchEvent(
             MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 0f, 0f, 0)
         )
         handle.dispatchTouchEvent(
-            MotionEvent.obtain(0L, 100L, MotionEvent.ACTION_MOVE, 100f, 80f, 0)
+            MotionEvent.obtain(0L, 100L, MotionEvent.ACTION_MOVE, -100f, -80f, 0)
         )
         assertTrue(
             "拖拽抓手后面板宽度应变化（before=$beforeW after=${lp.width}）",
@@ -212,6 +212,8 @@ class FloatingPanelTest {
             "拖拽抓手后面板高度应变化（before=$beforeH after=${lp.height}）",
             lp.height != beforeH
         )
+        // 默认贴顶：拖拽前 y=0（Y 轴起点无间隙）
+        org.junit.Assert.assertEquals(0, lp.y)
         panel.hide()
     }
 }

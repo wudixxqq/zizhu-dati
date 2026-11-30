@@ -113,28 +113,12 @@ class FloatingPanel(
      */
     private val boundsRefresher = object : Runnable {
         override fun run() {
-            rootView?.let { v ->
-                if (!positioned) {
-                    positioned = true
-                    layoutParams?.let { lp ->
-                        val dm = context.resources.displayMetrics
-                        val margin = dp(PanelResize.SCREEN_MARGIN_DP)
-                        val pos = PanelResize.initialPosition(
-                            dm.widthPixels, dm.heightPixels, v.width, v.height, statusBarPx(), margin
-                        )
-                        lp.x = pos.x
-                        lp.y = pos.y
-                        runCatching { windowManager.updateViewLayout(v, lp) }
-                    }
-                }
-                reportBounds(v)
-            }
+            // 默认尺寸/位置已在 show() 里按确定性像素规范设好（不依赖首次布局后的视图宽高），
+            // 这里只需周期性重报面板边界供 OCR 遮罩使用。
+            rootView?.let { reportBounds(it) }
             handler.postDelayed(this, 2000)
         }
     }
-
-    /** 是否已完成首次定位（放到右下角） */
-    private var positioned = false
 
     /** 拖动基准点（增量式计算位移） */
     private var lastRawX = 0f
@@ -182,13 +166,6 @@ class FloatingPanel(
 
         val dm = context.resources.displayMetrics
         val margin = dp(PanelResize.SCREEN_MARGIN_DP)
-        val maxWidth = dm.widthPixels - margin * 2
-        val maxHeight = dm.heightPixels - margin * 2
-
-        // 初始尺寸：按内容自然尺寸（等价改造前 wrap_content 面板），显式像素宽高
-        val natural = naturalSize()
-        val initialWidth = PanelResize.clampSize(natural.width, dp(PanelResize.MIN_WIDTH_DP), maxWidth)
-        val initialHeight = PanelResize.clampSize(natural.height, dp(PanelResize.MIN_HEIGHT_DP), maxHeight)
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -196,13 +173,14 @@ class FloatingPanel(
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-        // 默认贴顶居中（2026-11-30）：状态栏下缘起，任何分辨率下不越界
-        val init = PanelResize.initialPosition(
-            dm.widthPixels, dm.heightPixels, initialWidth, initialHeight, statusBarPx(), margin
+        // 默认尺寸规范（2026-11-30）：贴顶 y=0 无间隙、横向最大可用、纵向固定 400px。
+        // 尺寸与内容测量解耦——修复「统计/提示文字变短 → 面板异常缩小」。
+        val def = PanelResize.defaultSize(
+            dm.widthPixels, dm.heightPixels, DEFAULT_HEIGHT_PX, margin, dp(PanelResize.GRID_MIN_HEIGHT_DP)
         )
         layoutParams = WindowManager.LayoutParams(
-            init.width,
-            init.height,
+            def.width,
+            def.height,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
@@ -210,8 +188,8 @@ class FloatingPanel(
             // 必须用 TOP|START（绝对坐标）：原先用 BOTTOM|END 时 x/y 是「距右/下边缘的偏移」，
             // 却写入了屏幕绝对坐标 → 往左拖面板反而往右走（真机实测）。
             gravity = Gravity.TOP or Gravity.START
-            x = init.x
-            y = init.y
+            x = def.x
+            y = def.y
         }
 
         startButton?.setOnClickListener {
@@ -307,17 +285,15 @@ class FloatingPanel(
         var changed = false
 
         if (!userResized) {
-            // 内容驱动：尺寸跟随内容（与改造前 wrap_content 一致）
-            val natural = naturalSize()
-            val targetW = PanelResize.clampSize(
-                natural.width, dp(PanelResize.MIN_WIDTH_DP), dm.widthPixels - margin * 2
+            // 未接管时保持默认规范尺寸（横向最大可用 × 纵向固定 400px）——与内容测量解耦，
+            // 杜绝「文字变短 → 面板异常缩小」。defaultSize 是屏幕尺寸的确定函数，重算稳定不震荡。
+            // **只校正尺寸，绝不碰 x/y**：位置归拖拽管，几何同步拉位置会毁掉用户拖放结果。
+            val def = PanelResize.defaultSize(
+                dm.widthPixels, dm.heightPixels, DEFAULT_HEIGHT_PX, margin, dp(PanelResize.GRID_MIN_HEIGHT_DP)
             )
-            val targetH = PanelResize.clampSize(
-                natural.height, dp(PanelResize.MIN_HEIGHT_DP), dm.heightPixels - margin * 2
-            )
-            if (targetW != lp.width || targetH != lp.height) {
-                lp.width = targetW
-                lp.height = targetH
+            if (lp.width != def.width || lp.height != def.height) {
+                lp.width = def.width
+                lp.height = def.height
                 changed = true
             }
         }
@@ -548,13 +524,6 @@ class FloatingPanel(
     private fun dp(value: Float): Int =
         (value * context.resources.displayMetrics.density).toInt()
 
-    /** 状态栏高度（px）：贴顶定位的纵向基准，取不到时回退 24dp */
-    private fun statusBarPx(): Int {
-        val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-        val px = if (id > 0) runCatching { context.resources.getDimensionPixelSize(id) }.getOrDefault(0) else 0
-        return px.takeIf { it > 0 } ?: dp(24f)
-    }
-
     /**
      * 按钮状态高亮（2026-11-30）：运行态→「开始」绿；暂停→「暂停」黄；停止→「停止」红。
      * 唯一事实来源是 FlowState（controller 的 setState 事件驱动），非点击事件本身——
@@ -749,6 +718,9 @@ class FloatingPanel(
 
         /** 按钮列宽度（dp）——布局里固定 74dp */
         private const val BUTTONS_WIDTH_DP = 74f
+
+        /** 默认窗口高度（px，需求指定固定 400px）；横向宽度取屏幕最大可用值 */
+        private const val DEFAULT_HEIGHT_PX = 400
 
         /** 状态高亮色：运行=绿 / 暂停=黄 / 停止=红（Material 500 系，深色底上对比充足） */
         val TINT_RUNNING: android.content.res.ColorStateList =

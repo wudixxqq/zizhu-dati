@@ -101,23 +101,26 @@ object PanelResize {
     }
 
     /**
-     * 悬浮窗初始定位（2026-11-30）：默认**屏幕顶部、水平居中**（topOffset 为状态栏高度，
-     * 保证不被状态栏遮压），并钳制在屏幕内——任何分辨率下无偏移、无溢出。
-     * 后续用户可自由拖拽/缩放，边界仍由 [resize] 与拖动钳制保证。
+     * 悬浮窗默认尺寸规范（2026-11-30 需求）：
+     * · **贴顶**：y = 0，Y 轴起点无任何间隙（overlay 层级高于状态栏，不会被遮）；
+     * · **横向最大可用**：宽 = 屏宽 − 2×边距，x = 边距；
+     * · **纵向固定**：高 = [fixedHeightPx]（400px）——不再由内容测量决定，
+     *   修复「内容短时面板异常缩小」问题（旧实现按 naturalSize 内容驱动，统计/提示文字
+     *   一变短面板就跟着缩）。
+     * 高度下限钳到网格档最小像素高（保证任何密度下 2×2 按钮不被裁），
+     * 上限钳到屏内（y=0 起最多到屏底边距）。
      */
-    fun initialPosition(
+    fun defaultSize(
         screenWidth: Int,
         screenHeight: Int,
-        panelWidth: Int,
-        panelHeight: Int,
-        topOffset: Int,
-        margin: Int
+        fixedHeightPx: Int,
+        margin: Int,
+        gridMinHeightPx: Int
     ): Rect {
-        val w = panelWidth.coerceAtMost((screenWidth - margin * 2).coerceAtLeast(1))
-        val h = panelHeight.coerceAtMost((screenHeight - topOffset - margin).coerceAtLeast(1))
-        val x = ((screenWidth - w) / 2).coerceIn(margin, (screenWidth - w - margin).coerceAtLeast(margin))
-        val y = topOffset.coerceIn(0, (screenHeight - h - margin).coerceAtLeast(0))
-        return Rect(x, y, w, h)
+        val w = (screenWidth - margin * 2).coerceAtLeast(1)
+        val maxH = (screenHeight - margin).coerceAtLeast(1)
+        val h = fixedHeightPx.coerceAtLeast(gridMinHeightPx).coerceAtMost(maxH)
+        return Rect(margin, 0, w, h)
     }
 
     /**
