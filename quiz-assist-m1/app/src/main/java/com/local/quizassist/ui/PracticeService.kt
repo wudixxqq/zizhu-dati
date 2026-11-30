@@ -43,13 +43,17 @@ class PracticeService : Service() {
         try {
             when (intent?.action) {
                 ACTION_START -> {
-                    // 真正开始答题：显示控制面板 + 启动主循环
+                    // 2026-11-30 移除自动开始答题：主界面入口只负责唤出控制面板，
+                    // 答题必须由用户在面板上手动点「开始」触发（panelCallbacks.onStart）。
+                    // EXTRA_AUTO 仅供 adb 无人值守回归（am start ... --ez auto true）保留直启通道。
                     if (Settings.canDrawOverlays(this)) {
                         practiceSession.showPanel()
                     } else {
-                        Log.w(TAG, "缺少悬浮窗权限，控制面板不可用（练习仍会启动）")
+                        Log.w(TAG, "缺少悬浮窗权限，控制面板不可用")
                     }
-                    practiceSession.startPractice()
+                    if (intent?.getBooleanExtra(EXTRA_AUTO, false) == true) {
+                        practiceSession.startPractice()
+                    }
                 }
                 ACTION_SHOW_PANEL -> {
                     if (Settings.canDrawOverlays(this)) {
@@ -115,8 +119,10 @@ class PracticeService : Service() {
     companion object {
         private const val TAG = "PracticeService"
         const val ACTION_SHOW_PANEL = "com.local.quizassist.action.SHOW_PANEL"
-        /** 启动练习（显示面板 + 启动主循环） */
+        /** 启动练习：仅显示面板；答题由面板「开始」按钮手动触发 */
         const val ACTION_START = "com.local.quizassist.action.START"
         const val ACTION_STOP = "com.local.quizassist.action.STOP"
+        /** adb 回归专用：唤出面板的同时直接启动主循环（跳过手动「开始」） */
+        const val EXTRA_AUTO = "auto"
     }
 }

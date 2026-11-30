@@ -101,6 +101,26 @@ object PanelResize {
     }
 
     /**
+     * 悬浮窗初始定位（2026-11-30）：默认**屏幕顶部、水平居中**（topOffset 为状态栏高度，
+     * 保证不被状态栏遮压），并钳制在屏幕内——任何分辨率下无偏移、无溢出。
+     * 后续用户可自由拖拽/缩放，边界仍由 [resize] 与拖动钳制保证。
+     */
+    fun initialPosition(
+        screenWidth: Int,
+        screenHeight: Int,
+        panelWidth: Int,
+        panelHeight: Int,
+        topOffset: Int,
+        margin: Int
+    ): Rect {
+        val w = panelWidth.coerceAtMost((screenWidth - margin * 2).coerceAtLeast(1))
+        val h = panelHeight.coerceAtMost((screenHeight - topOffset - margin).coerceAtLeast(1))
+        val x = ((screenWidth - w) / 2).coerceIn(margin, (screenWidth - w - margin).coerceAtLeast(margin))
+        val y = topOffset.coerceIn(0, (screenHeight - h - margin).coerceAtLeast(0))
+        return Rect(x, y, w, h)
+    }
+
+    /**
      * 实际窗口高度 = 用户目标高度 与 内容自然高度 的较大者，再钳制到合法区间。
      * 保证内容永不被裁剪（不出现文字截断/溢出）。
      */

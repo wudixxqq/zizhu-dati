@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.local.quizassist.engine.model.FlowState
 import com.local.quizassist.engine.model.QuizStats
 import com.local.quizassist.ui.FloatingPanel
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -139,6 +140,44 @@ class FloatingPanelTest {
         relayout()
         val pause = grid.findViewById<View>(R.id.float_pause)
         assertTrue("网格档暂停按钮应排到第二列", pause.left > start.left)
+        panel.hide()
+    }
+
+    @Test
+    fun `按钮状态高亮随 FlowState 切换且互不残留`() {
+        val panel = FloatingPanel(context, RecordingCallbacks())
+        panel.show()
+        val root = panelRoot()!!
+        val start = root.findViewById<TextView>(R.id.float_start)
+        val pause = root.findViewById<TextView>(R.id.float_pause)
+        val stop = root.findViewById<TextView>(R.id.float_stop)
+
+        fun tint(v: TextView) = v.backgroundTintList?.defaultColor
+
+        // 运行态 → 开始绿，其余还原默认
+        panel.updateState(FlowState.CAPTURING)
+        ShadowLooper.idleMainLooper()
+        assertEquals(FloatingPanel.TINT_RUNNING.defaultColor, tint(start))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_PAUSED.defaultColor, tint(pause))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_STOPPED.defaultColor, tint(stop))
+
+        // 暂停态 → 暂停黄，开始色撤销（不残留）
+        panel.updateState(FlowState.PAUSED)
+        ShadowLooper.idleMainLooper()
+        assertEquals(FloatingPanel.TINT_PAUSED.defaultColor, tint(pause))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_RUNNING.defaultColor, tint(start))
+
+        // 停止态 → 停止红，暂停黄撤销
+        panel.updateState(FlowState.STOPPED)
+        ShadowLooper.idleMainLooper()
+        assertEquals(FloatingPanel.TINT_STOPPED.defaultColor, tint(stop))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_PAUSED.defaultColor, tint(pause))
+
+        // 回到运行态 → 开始绿，停止红撤销（无样式冲突）
+        panel.updateState(FlowState.CLICKING)
+        ShadowLooper.idleMainLooper()
+        assertEquals(FloatingPanel.TINT_RUNNING.defaultColor, tint(start))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_STOPPED.defaultColor, tint(stop))
         panel.hide()
     }
 

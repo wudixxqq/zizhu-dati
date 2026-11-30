@@ -201,6 +201,34 @@ class PanelResizeTest {
     }
 
     @Test
+    fun `初始定位贴顶水平居中`() {
+        // 1080×1920，面板 600×400，状态栏 72，边距 24 → 顶部居中
+        val r = PanelResize.initialPosition(1080, 1920, 600, 400, 72, 24)
+        assertEquals(72, r.y)                                   // 贴顶（状态栏下缘）
+        assertEquals((1080 - 600) / 2, r.x)                     // 水平居中
+        assertEquals(600, r.width)
+        assertEquals(400, r.height)
+    }
+
+    @Test
+    fun `初始定位在任意分辨率都不越界`() {
+        // 覆盖小屏/大屏/宽面板：x/y 必须在 [margin, screen-panel-margin] 内，尺寸不为负
+        val cases = listOf(
+            Triple(720, 1280, 900),   // 面板比屏宽 → 宽度钳制
+            Triple(1440, 2560, 500),
+            Triple(1080, 1920, 152),
+            Triple(480, 800, 600)
+        )
+        for ((sw, sh, pw) in cases) {
+            val r = PanelResize.initialPosition(sw, sh, pw, 400, 60, 24)
+            assertTrue("宽 $sw 下 x 越左界 x=${r.x}", r.x >= 0)
+            assertTrue("宽 $sw 下右缘越界 right=${r.x + r.width} > $sw", r.x + r.width <= sw)
+            assertTrue("高 $sh 下下缘越界 bottom=${r.y + r.height} > $sh", r.y + r.height <= sh)
+            assertTrue("尺寸非法 w=${r.width} h=${r.height}", r.width > 0 && r.height > 0)
+        }
+    }
+
+    @Test
     fun `两档最小尺寸常量的数学依据`() {
         // 竖排档：文本列保底 48 + 按钮列 74 + 列间距 10 + 内边距 20 = 152dp → 宽下限 ≥152dp
         //         （真机教训：104dp 时 info 实测宽 0，文字整列消失）

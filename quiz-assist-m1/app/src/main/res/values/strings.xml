@@ -22,9 +22,9 @@
     <string name="importing">导入中…</string>
     <string name="btn_start_practice">开始练习（显示悬浮窗控制面板）</string>
     <string name="overlay_required">需要悬浮窗权限才能显示控制面板，请在系统设置中开启「显示在其他应用上层」</string>
-    <string name="practice_started">控制面板已显示，请切到微信小程序「在线练习」页面</string>
+    <string name="practice_started">控制面板已在顶部显示，切到小程序后点面板「开始」答题</string>
 
-    <string name="usage_hint">3. 打开微信小程序「在线练习」页面，回到本应用点「开始练习」即可。\n匹配歧义时会自动暂停等待人工确认。</string>
+    <string name="usage_hint">3. 打开微信小程序「在线练习」页面，回到本应用点「开始练习」唤出悬浮面板，\n再点面板上的「开始」按钮才会自动答题（不会自动开始）。匹配歧义时会自动暂停等待人工确认。</string>
 
     <!-- 悬浮窗 -->
     <string name="floating_title">QuizAssist</string>

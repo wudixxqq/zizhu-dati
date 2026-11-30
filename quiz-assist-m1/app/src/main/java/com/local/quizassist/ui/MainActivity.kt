@@ -65,7 +65,8 @@ class MainActivity : AppCompatActivity() {
             ))
         }
         findViewById<Button>(R.id.btn_start_practice).setOnClickListener {
-            startPractice()
+            // 仅唤出控制面板；答题需用户在面板上手动点「开始」（2026-11-30 移除自动开始）
+            startPractice(auto = false)
         }
         findViewById<Button>(R.id.btn_view_unmatched).setOnClickListener {
             startActivity(Intent(this, UnmatchedActivity::class.java))
@@ -78,9 +79,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         // 自动化测试入口：adb shell am start -n com.local.quizassist/.ui.MainActivity --ez autostart true
-        // 可在无人值守情况下复现「点击开始练习」的完整路径，用于回归验证。
+        // 无人值守回归专用：唤出面板的同时直接启动主循环（普通用户点按钮不会自动开始）。
         if (intent?.getBooleanExtra(EXTRA_AUTOSTART, false) == true) {
-            bankStatus.postDelayed({ startPractice() }, 800)
+            bankStatus.postDelayed({ startPractice(auto = true) }, 800)
         }
     }
 
@@ -102,8 +103,12 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, getString(R.string.dump_done, path), Toast.LENGTH_LONG).show()
     }
 
-    /** 启动练习：检查悬浮窗权限 → 启动前台服务显示控制面板 */
-    private fun startPractice() {
+    /**
+     * 启动练习：检查悬浮窗权限 → 启动前台服务显示控制面板。
+     * auto=false（默认，用户点按钮）：只唤出面板，答题由面板「开始」手动触发；
+     * auto=true（adb 回归）：唤出面板的同时直接启动主循环。
+     */
+    private fun startPractice(auto: Boolean = false) {
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, R.string.overlay_required, Toast.LENGTH_LONG).show()
             startActivity(
@@ -126,10 +131,10 @@ class MainActivity : AppCompatActivity() {
                 .show()
             return
         }
-        // 关键：必须启动主循环，否则只是显示悬浮窗、不会真的答题
         startForegroundService(
             Intent(this, PracticeService::class.java)
                 .setAction(PracticeService.ACTION_START)
+                .putExtra(PracticeService.EXTRA_AUTO, auto)
         )
         Toast.makeText(this, R.string.practice_started, Toast.LENGTH_SHORT).show()
     }

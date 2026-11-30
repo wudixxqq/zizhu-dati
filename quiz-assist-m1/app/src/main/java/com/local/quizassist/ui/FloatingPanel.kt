@@ -25,8 +25,9 @@ import com.local.quizassist.engine.model.QuizStats
 /**
  * M4 悬浮窗控制面板：开始 / 暂停 / 停止 / 实时状态。
  *
- * 合规：停止按钮即时生效（主循环每步检查标志）；
- * 窗口可拖动，避免遮挡小程序题目区（默认靠右下）。
+ * 合规：停止按钮即时生效（主循环每步检查标志）；答题仅由「开始」按钮手动触发（无自动开始）。
+ * 定位：默认贴顶水平居中（TYPE_APPLICATION_OVERLAY 恒在最上层，不被其他窗口遮挡），可自由拖动。
+ * 状态高亮：运行=开始绿 / 暂停=暂停黄 / 停止=停止红，由 FlowState 单一驱动（见 applyButtonHighlight）。
  *
  * 可缩放（2026-11-29）：
  * · 右下角标准对角线抓手（float_resize_handle），拖拽**同时**调整宽高，实时生效；
@@ -66,9 +67,15 @@ class FloatingPanel(
     private var statsText: TextView? = null
     private var startButton: Button? = null
     private var pauseButton: Button? = null
+    private var stopButton: Button? = null
     private var alertStem: TextView? = null
     private var alertAnswer: TextView? = null
     private var regionButton: Button? = null
+
+    /** 三按钮主题默认着色（show 时捕获）——状态高亮撤销时精确还原，不硬编码样式 */
+    private var defaultTintStart: android.content.res.ColorStateList? = null
+    private var defaultTintPause: android.content.res.ColorStateList? = null
+    private var defaultTintStop: android.content.res.ColorStateList? = null
 
     private var layoutParams: WindowManager.LayoutParams? = null
 
@@ -101,7 +108,8 @@ class FloatingPanel(
     /**
      * 定时刷新边界：view.post 在窗口首次布局前执行会拿到 0×0，
      * 所以显示期间周期性重报，保证遮罩始终有效。
-     * 首次布局后把面板放到右下角（避开题目区），之后用户可自由拖动。
+     * 首次布局后把面板放到**顶部居中**（2026-11-30 需求：默认屏幕最上方，不遮题目区），
+     * 之后用户可自由拖动。
      */
     private val boundsRefresher = object : Runnable {
         override fun run() {
@@ -110,8 +118,12 @@ class FloatingPanel(
                     positioned = true
                     layoutParams?.let { lp ->
                         val dm = context.resources.displayMetrics
-                        lp.x = (dm.widthPixels - v.width - 16).coerceAtLeast(0)
-                        lp.y = (dm.heightPixels - v.height - 220).coerceAtLeast(0)
+                        val margin = dp(PanelResize.SCREEN_MARGIN_DP)
+                        val pos = PanelResize.initialPosition(
+                            dm.widthPixels, dm.heightPixels, v.width, v.height, statusBarPx(), margin
+                        )
+                        lp.x = pos.x
+                        lp.y = pos.y
                         runCatching { windowManager.updateViewLayout(v, lp) }
                     }
                 }
@@ -157,6 +169,10 @@ class FloatingPanel(
         statsText = view.findViewById(R.id.float_stats)
         startButton = view.findViewById(R.id.float_start)
         pauseButton = view.findViewById(R.id.float_pause)
+        stopButton = view.findViewById(R.id.float_stop)
+        defaultTintStart = startButton?.backgroundTintList
+        defaultTintPause = pauseButton?.backgroundTintList
+        defaultTintStop = stopButton?.backgroundTintList
         alertStem = view.findViewById(R.id.float_alert_stem)
         alertAnswer = view.findViewById(R.id.float_alert_answer)
         regionButton = view.findViewById<Button>(R.id.float_region).apply {
@@ -180,9 +196,13 @@ class FloatingPanel(
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+        // 默认贴顶居中（2026-11-30）：状态栏下缘起，任何分辨率下不越界
+        val init = PanelResize.initialPosition(
+            dm.widthPixels, dm.heightPixels, initialWidth, initialHeight, statusBarPx(), margin
+        )
         layoutParams = WindowManager.LayoutParams(
-            initialWidth,
-            initialHeight,
+            init.width,
+            init.height,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
@@ -190,8 +210,8 @@ class FloatingPanel(
             // 必须用 TOP|START（绝对坐标）：原先用 BOTTOM|END 时 x/y 是「距右/下边缘的偏移」，
             // 却写入了屏幕绝对坐标 → 往左拖面板反而往右走（真机实测）。
             gravity = Gravity.TOP or Gravity.START
-            x = 16
-            y = 160
+            x = init.x
+            y = init.y
         }
 
         startButton?.setOnClickListener {
@@ -202,7 +222,7 @@ class FloatingPanel(
         pauseButton?.setOnClickListener {
             if (isPaused) callbacks.onResume() else callbacks.onPause()
         }
-        view.findViewById<Button>(R.id.float_stop).setOnClickListener {
+        stopButton?.setOnClickListener {
             callbacks.onStop()
         }
         // 拖动：增量式跟随（dx/dy 累加），丢失个别 MOVE 事件也不会跳变
@@ -528,6 +548,28 @@ class FloatingPanel(
     private fun dp(value: Float): Int =
         (value * context.resources.displayMetrics.density).toInt()
 
+    /** 状态栏高度（px）：贴顶定位的纵向基准，取不到时回退 24dp */
+    private fun statusBarPx(): Int {
+        val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val px = if (id > 0) runCatching { context.resources.getDimensionPixelSize(id) }.getOrDefault(0) else 0
+        return px.takeIf { it > 0 } ?: dp(24f)
+    }
+
+    /**
+     * 按钮状态高亮（2026-11-30）：运行态→「开始」绿；暂停→「暂停」黄；停止→「停止」红。
+     * 唯一事实来源是 FlowState（controller 的 setState 事件驱动），非点击事件本身——
+     * 启动失败（如无障碍未连接）不会有状态事件，按钮不会误亮；
+     * 每次全量重设三个按钮（非本次高亮者还原为 show 时捕获的默认着色），
+     * 任意状态切换都不残留 → 无样式冲突。
+     */
+    private fun applyButtonHighlight(state: FlowState) {
+        val running = state == FlowState.CAPTURING || state == FlowState.PARSING ||
+            state == FlowState.MATCHING || state == FlowState.CLICKING || state == FlowState.TURNING
+        startButton?.backgroundTintList = if (running) TINT_RUNNING else defaultTintStart
+        pauseButton?.backgroundTintList = if (state == FlowState.PAUSED) TINT_PAUSED else defaultTintPause
+        stopButton?.backgroundTintList = if (state == FlowState.STOPPED) TINT_STOPPED else defaultTintStop
+    }
+
     fun hide() {
         handler.removeCallbacks(boundsRefresher)
         stopAlertTone()
@@ -538,6 +580,10 @@ class FloatingPanel(
         alertBox = null
         alertInner = null
         handleView = null
+        stopButton = null
+        defaultTintStart = null
+        defaultTintPause = null
+        defaultTintStop = null
         userResized = false
         alertNaturalHeight = 0
         PanelMask.activeBounds = null
@@ -563,6 +609,8 @@ class FloatingPanel(
             } else {
                 context.getString(R.string.btn_pause)
             }
+            // 按钮状态高亮（运行=绿/暂停=黄/停止=红，唯一事实来源 FlowState）
+            applyButtonHighlight(state)
             // 恢复运行（非暂停态）→ 异常提示区自动收起
             if (state != FlowState.PAUSED) {
                 alertBox?.visibility = View.GONE
@@ -701,5 +749,13 @@ class FloatingPanel(
 
         /** 按钮列宽度（dp）——布局里固定 74dp */
         private const val BUTTONS_WIDTH_DP = 74f
+
+        /** 状态高亮色：运行=绿 / 暂停=黄 / 停止=红（Material 500 系，深色底上对比充足） */
+        val TINT_RUNNING: android.content.res.ColorStateList =
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#43A047"))
+        val TINT_PAUSED: android.content.res.ColorStateList =
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#F9A825"))
+        val TINT_STOPPED: android.content.res.ColorStateList =
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#E53935"))
     }
 }
