@@ -39,11 +39,13 @@ class FloatingPanelTest {
         var resumes = 0
         var stops = 0
         var regionToggles = 0
+        var closes = 0
         override fun onStart() { starts++ }
         override fun onPause() { pauses++ }
         override fun onResume() { resumes++ }
         override fun onStop() { stops++ }
         override fun onRegionToggle() { regionToggles++ }
+        override fun onClose() { closes++ }
     }
 
     /** 取悬浮窗根视图（Robolectric 的 WindowManager shadow 记录了已添加的视图） */
@@ -95,6 +97,17 @@ class FloatingPanelTest {
         assertNotNull("异常提示区答案视图缺失", answer)
         assertTrue("答案内容不应为空", answer.text.isNotEmpty())
         assertTrue("答案应包含正确答案", answer.text.contains("1-2秒"))
+        panel.hide()
+    }
+
+    @Test
+    fun `关闭按钮点击触发 onClose 回调`() {
+        val cb = RecordingCallbacks()
+        val panel = FloatingPanel(context, cb)
+        panel.show()
+        val close = panelRoot()!!.findViewById<TextView>(R.id.float_close)
+        close.performClick()
+        org.junit.Assert.assertEquals("点「关闭」应恰好触发一次 onClose", 1, cb.closes)
         panel.hide()
     }
 

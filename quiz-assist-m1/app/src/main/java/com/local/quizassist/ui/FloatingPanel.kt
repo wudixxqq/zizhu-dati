@@ -29,14 +29,14 @@ import com.local.quizassist.engine.model.QuizStats
  * 定位：默认贴顶水平居中（TYPE_APPLICATION_OVERLAY 恒在最上层，不被其他窗口遮挡），可自由拖动。
  * 状态高亮：运行=开始绿 / 暂停=暂停黄 / 停止=停止红，由 FlowState 单一驱动（见 applyButtonHighlight）。
  *
- * 可缩放（2026-11-29）：
+ * 可缩放（2026-11-29；2026-11-30 加入「关闭」按钮 → 5 按钮重算下限）：
  * · 右下角标准对角线抓手（float_resize_handle），拖拽**同时**调整宽高，实时生效；
  * · 窗口尺寸由 wrap_content 改为**显式像素宽高**（抓手拖拽是尺寸的唯一来源）；
- * · 用户未接管时尺寸跟随内容（保留改造前观感），拖过抓手后完全由用户接管；
+ * · 未接管时保持固定默认尺寸（横向最大可用 × 纵向 425px），拖过抓手后由用户接管；
  * · 内部自适应：左列 width=0dp+weight=1 跟随窗口宽度换行（变窄换行、变宽铺开）；
  *   统计行数按剩余高度自适应；提示区 ScrollView 兜底 → 内容永不截断/溢出；
- * · 按钮区两档排布（持续缩小）：竖排 1×4 为默认；高度拖过竖排下限（190dp）且宽度
- *   ≥234dp 时自动改排 2×2 网格，可继续缩到 234×118dp——任何尺寸下四个按钮完整可点；
+ * · 按钮区两档排布（持续缩小）：竖排 1×5 为默认；高度拖过竖排下限（228dp）且宽度
+ *   ≥234dp 时自动改排 2×3 网格，可继续缩到 234×152dp——任何尺寸下五个按钮完整可点；
  * · 文本列保底 48dp（宽下限 竖排 156dp / 网格 234dp 均含此预留），底部不再预留整宽抓手条带
  *   ——抓手与两列横向不相交，纵向由高度下限净空保证。
  */
@@ -52,6 +52,8 @@ class FloatingPanel(
         fun onStop()
         /** 手动识别区域三态切换（关↔编辑↔锁定） */
         fun onRegionToggle()
+        /** 关闭：收起悬浮窗并退出程序 */
+        fun onClose()
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -71,6 +73,7 @@ class FloatingPanel(
     private var alertStem: TextView? = null
     private var alertAnswer: TextView? = null
     private var regionButton: Button? = null
+    private var closeButton: Button? = null
 
     /** 三按钮主题默认着色（show 时捕获）——状态高亮撤销时精确还原，不硬编码样式 */
     private var defaultTintStart: android.content.res.ColorStateList? = null
@@ -161,6 +164,9 @@ class FloatingPanel(
         alertAnswer = view.findViewById(R.id.float_alert_answer)
         regionButton = view.findViewById<Button>(R.id.float_region).apply {
             setOnClickListener { callbacks.onRegionToggle() }
+        }
+        closeButton = view.findViewById<Button>(R.id.float_close).apply {
+            setOnClickListener { callbacks.onClose() }
         }
         updateRegionMode(com.local.quizassist.engine.RecognitionRegion.mode)
 
@@ -341,7 +347,7 @@ class FloatingPanel(
     }
 
     /**
-     * 按钮排布档位：高度低于竖排下限且宽度够放 2×2 网格 → columnCount=2，否则竖排 1 列。
+     * 按钮排布档位：高度低于竖排下限且宽度够放 2×3 网格 → columnCount=2，否则竖排 1 列。
      * 判据与 PanelResize.minHeightFor 一致（宽度），钳制结果与档位永不矛盾。
      * 只在 handler 队列（布局外）调用，columnCount 变化触发的重布局不会再回调到这里自激。
      */
@@ -550,6 +556,7 @@ class FloatingPanel(
         alertInner = null
         handleView = null
         stopButton = null
+        closeButton = null
         defaultTintStart = null
         defaultTintPause = null
         defaultTintStop = null

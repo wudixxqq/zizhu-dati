@@ -216,8 +216,8 @@ class FloatingPanelLayoutTest {
     }
 
     @Test
-    fun `网格下限尺寸下四个按钮仍完整可见`() {
-        // 持续缩小改造：高度破竖排下限后按钮改排 2×2，网格最小矩形内四个按钮仍全部可点
+    fun `网格下限尺寸下五个按钮仍完整可见`() {
+        // 持续缩小改造：高度破竖排下限后按钮改排 2×3，网格最小矩形内五个按钮仍全部可点
         val root = inflate()
         val buttons = buttonsColumn(root)
         val density = context.resources.displayMetrics.density
@@ -225,16 +225,18 @@ class FloatingPanelLayoutTest {
         val h = (PanelResize.GRID_MIN_HEIGHT_DP * density).toInt()
         buttons.columnCount = 2   // 模拟 FloatingPanel.applyButtonMode 的档位切换
         layout(root, w, h)
-        for (id in listOf(R.id.float_start, R.id.float_pause, R.id.float_stop, R.id.float_region)) {
+        for (id in listOf(
+            R.id.float_start, R.id.float_pause, R.id.float_stop, R.id.float_region, R.id.float_close
+        )) {
             val b = root.findViewById<View>(id)
             assertTrue("按钮 $id 尺寸为 0", b.width > 0 && b.height > 0)
             assertTrue("按钮 $id 超出窗口右缘（right=${b.right} > $w）", b.right <= w)
             assertTrue("按钮 $id 超出窗口下缘（bottom=${b.bottom} > $h）", b.bottom <= h)
         }
-        // 2×2：首尾按钮分居两行两列（纵向不再需要 148dp 的竖排空间）
+        // 2×3：末位「关闭」在第三行，整体仍显著矮于 1×5 竖排（186dp）
         val start = root.findViewById<View>(R.id.float_start)
-        val region = root.findViewById<View>(R.id.float_region)
-        assertTrue("网格档应比竖排矮", region.bottom - start.top < (148 * density).toInt())
+        val close = root.findViewById<View>(R.id.float_close)
+        assertTrue("网格档应比竖排矮", close.bottom - start.top < (186 * density).toInt())
     }
 
     @Test

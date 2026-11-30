@@ -70,6 +70,16 @@ class PracticeSession(private val context: Context) {
         override fun onResume() { controller?.resume(); updatePanelState(FlowState.IDLE) }
         override fun onStop() = stopPractice()
         override fun onRegionToggle() = toggleRegion()
+        override fun onClose() {
+            // 「关闭」= 退出程序：先停主循环（幂等）→ 收起悬浮窗/区域层（removeView 同步完成）
+            // → 停前台服务 → 杀进程。顺序保证面板不会成为无主残留窗口。
+            RunLog.i("悬浮窗「关闭」被点击：停止练习、收起面板并退出程序")
+            stopPractice()
+            hidePanel()
+            (serviceContext as? android.app.Service)?.stopSelf()
+            android.os.Process.killProcess(android.os.Process.myPid())
+            kotlin.system.exitProcess(0)
+        }
     }
 
     /**

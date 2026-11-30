@@ -240,11 +240,11 @@ class PanelResizeTest {
         // 竖排档：文本列保底 48 + 按钮列 74 + 列间距 10 + 内边距 20 = 152dp → 宽下限 ≥152dp
         //         （真机教训：104dp 时 info 实测宽 0，文字整列消失）
         assertTrue(PanelResize.MIN_WIDTH_DP >= 156f)
-        // 竖排高下限：10 上内边距 + 4×34+3×4=148 按钮 + 32 抓手净空 = 190dp
-        assertTrue(PanelResize.MIN_HEIGHT_DP >= 190f)
-        // 网格档：文本列保底 48 + 网格实测 156 + 间距 10 + 内边距 20 = 234dp；2×34+2×4 + 10 + 32 = 118dp
+        // 竖排高下限：10 上内边距 + 5×34+4×4=186 按钮（含「关闭」）+ 32 抓手净空 = 228dp
+        assertTrue(PanelResize.MIN_HEIGHT_DP >= 228f)
+        // 网格档：文本列保底 48 + 网格实测 156 + 间距 10 + 内边距 20 = 234dp；2×3 三行 3×34+2×4 + 10 + 32 = 152dp
         assertTrue(PanelResize.GRID_MIN_WIDTH_DP >= 234f)
-        assertTrue(PanelResize.GRID_MIN_HEIGHT_DP >= 118f)
+        assertTrue(PanelResize.GRID_MIN_HEIGHT_DP >= 152f)
         // 持续缩小能力：两档面积都显著小于旧下限 200×190
         assertTrue(
             "网格档面积应小于旧 200×190 下限",

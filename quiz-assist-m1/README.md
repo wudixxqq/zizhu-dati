@@ -209,7 +209,7 @@ ui/
 ├── MainActivity.kt       # 主界面：无障碍引导 + 题库导入(SAF) + 开始练习 + 未收录题入口
 ├── PracticeService.kt    # 前台服务：保持进程存活，承载控制面板
 ├── PracticeSession.kt    # 会话控制器：无障碍服务 ↔ 主循环 ↔ 悬浮窗 ↔ 前台通知
-├── FloatingPanel.kt      # 悬浮窗：开始/暂停/停止/实时状态与统计，可拖动 + 右下角抓手可缩放
+├── FloatingPanel.kt      # 悬浮窗：开始/暂停/停止/区域/关闭 + 实时状态与统计，可拖动 + 右下角抓手可缩放
 ├── UnmatchedActivity.kt  # 未收录题管理：查看 / 导出 / 清空
 └── UnmatchedLog.kt       # 未收录题本地日志（应用私有目录，无存储权限）
 engine/
