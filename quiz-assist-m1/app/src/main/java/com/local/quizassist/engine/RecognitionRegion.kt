@@ -15,6 +15,9 @@ object RecognitionRegion {
     /** 区域最小边长（px）：再小题干/选项必然不完整，禁止 */
     const val minSizePx = 120
 
+    /** 默认区域 Y 轴起点（px，2026-11-30 规范）：固定 500，终点取屏幕最底部 */
+    const val defaultTopPx = 500
+
     @Volatile
     var mode: Mode = Mode.OFF
         private set
@@ -25,12 +28,15 @@ object RecognitionRegion {
 
     fun isActive(): Boolean = mode != Mode.OFF
 
-    /** 进入编辑态；首次进入给默认区域（屏宽 5%~95%、屏高 18%~73%，覆盖题干+选项区） */
+    /**
+     * 进入编辑态；首次进入给默认区域（2026-11-30 规范）：
+     * X 轴覆盖全屏（0 ~ 屏宽最大值），Y 轴从 [defaultTopPx]=500px 起、终点到屏幕最底部。
+     */
     fun beginEdit(screenW: Int, screenH: Int) {
         if (rect.right <= rect.left || rect.bottom <= rect.top) {
             rect = clampRect(
-                (screenW * 0.05f).toInt(), (screenH * 0.18f).toInt(),
-                (screenW * 0.9f).toInt(), (screenH * 0.55f).toInt(),
+                0, defaultTopPx,
+                screenW, (screenH - defaultTopPx).coerceAtLeast(1),
                 screenW, screenH
             )
         }

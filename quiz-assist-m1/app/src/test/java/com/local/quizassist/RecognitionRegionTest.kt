@@ -27,6 +27,35 @@ class RecognitionRegionTest {
         assertTrue("默认区域宽高足够识别题干+选项", r.right - r.left > 600 && r.bottom - r.top > 600)
     }
 
+    /**
+     * 强制走「默认区域」分支：RecognitionRegion 是单例，rect 跨用例保留，
+     * beginEdit 仅在 rect 为空时套默认值。先把 rect 置空再 beginEdit，保证结果确定。
+     */
+    private fun forceDefault(w: Int, h: Int) {
+        RecognitionRegion.clear()
+        RecognitionRegion.beginEdit(w, h)                                   // 进入 EDIT（isActive）
+        RecognitionRegion.setRect(com.local.quizassist.engine.PanelMask.RectI(0, 0, 0, 0)) // 置空
+        RecognitionRegion.clear()
+        RecognitionRegion.beginEdit(w, h)                                   // 空 rect → 应用默认值
+    }
+
+    @Test
+    fun `默认区域X全屏且Y从500到屏底`() {
+        // 2026-11-30 需求：默认 X 覆盖整屏宽，Y 起点固定 500px、终点屏幕最底部
+        forceDefault(1080, 2400)
+        val r = RecognitionRegion.rect
+        assertEquals("左贴屏幕最左", 0, r.left)
+        assertEquals("右到屏幕最大 X", 1080, r.right)
+        assertEquals("Y 起点固定 500", RecognitionRegion.defaultTopPx, r.top)
+        assertEquals("Y 终点屏幕最底", 2400, r.bottom)
+        // 另一分辨率同样成立：X 全屏、Y 500→屏底
+        forceDefault(720, 1600)
+        val r2 = RecognitionRegion.rect
+        assertEquals(0, r2.left); assertEquals(720, r2.right)
+        assertEquals(500, r2.top); assertEquals(1600, r2.bottom)
+        RecognitionRegion.clear()
+    }
+
     @Test
     fun `三态流转 关-调-开`() {
         RecognitionRegion.clear()
