@@ -47,6 +47,7 @@
     <string name="btn_view_unmatched">查看未收录题</string>
     <string name="btn_dump_nodes">抓取当前页面节点（调试）</string>
     <string name="dump_done">已保存到 %1$s</string>
-    <string name="btn_diagnose">导出诊断报告（排查问题用）</string>
-    <string name="diagnose_done">诊断报告已保存到 %1$s</string>
+    <string name="btn_diagnose">分享诊断报告</string>
+    <string name="share_diagnostics_title">分享诊断报告</string>
+    <string name="share_failed">分享失败：%1$s</string>
 </resources>

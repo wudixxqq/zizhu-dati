@@ -4,11 +4,13 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.local.quizassist.R
 import com.local.quizassist.a11y.QuizAccessibilityService
@@ -71,11 +73,16 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_view_unmatched).setOnClickListener {
             startActivity(Intent(this, UnmatchedActivity::class.java))
         }
-        findViewById<Button>(R.id.btn_dump_nodes).setOnClickListener {
-            dumpCurrentNodes()
+        // 节点抓取为调试专用入口：release（show_debug_tools=false）隐藏按钮且不绑定逻辑，
+        // 正式版本中该功能对用户不可见、不可触发。
+        val dumpButton = findViewById<Button>(R.id.btn_dump_nodes)
+        if (resources.getBoolean(R.bool.show_debug_tools)) {
+            dumpButton.setOnClickListener { dumpCurrentNodes() }
+        } else {
+            dumpButton.visibility = View.GONE
         }
         findViewById<Button>(R.id.btn_diagnose).setOnClickListener {
-            exportDiagnostics()
+            shareDiagnostics()
         }
 
         // 自动化测试入口：adb shell am start -n com.local.quizassist/.ui.MainActivity --ez autostart true
@@ -85,11 +92,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 导出诊断报告到应用私有目录，adb run-as 即可拉取 */
-    private fun exportDiagnostics() {
+    /**
+     * 分享诊断报告：报告生成逻辑不变（Diagnostics.export 写入 files/diagnose.txt），
+     * 通过 FileProvider + 系统分享面板（ACTION_SEND）把文件发给微信等已安装应用。
+     */
+    private fun shareDiagnostics() {
         RunLog.init(applicationContext)
-        val file = Diagnostics.export(this)
-        Toast.makeText(this, getString(R.string.diagnose_done, file.absolutePath), Toast.LENGTH_LONG).show()
+        val result = runCatching {
+            val file = Diagnostics.export(this)
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        result.onSuccess { share ->
+            val chooser = Intent.createChooser(share, getString(R.string.share_diagnostics_title))
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(chooser)
+        }.onFailure { e ->
+            Toast.makeText(
+                this,
+                getString(R.string.share_failed, e.message ?: "未知错误"),
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     /** 抓取当前屏幕的无障碍节点，落地到应用私有目录供 adb pull 分析 */
