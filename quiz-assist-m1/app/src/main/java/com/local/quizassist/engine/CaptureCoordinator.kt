@@ -39,6 +39,11 @@ class CaptureCoordinator(
     var ocrFallbackCount: Int = 0
         private set
 
+    /** 最近一次 capture 的采集来源（诊断升级 P3，报告第 11 节「来源」字段） */
+    @Volatile
+    var lastSource: String = ""
+        private set
+
     /** 截屏不可用是否已提示过（避免每轮刷屏） */
     private var screenshotUnavailableLogged = false
 
@@ -65,6 +70,7 @@ class CaptureCoordinator(
                 RunLog.i("节点路径恢复（此前 OCR 兜底 $ocrFallbackCount 次）")
                 ocrFallbackCount = 0
             }
+            lastSource = "节点"
             return fromNodes
         }
 
@@ -103,6 +109,8 @@ class CaptureCoordinator(
         }
 
         // OCR 识别加超时保护：引擎异常时不能把主循环卡死
+        var roiHit = false
+        var rowBandHit = false
         val snap = try {
             withTimeout(OcrTimeoutMs) {
                 // 手动识别区域（RecognitionRegion）：框外内容不参与识别。
@@ -195,10 +203,12 @@ class CaptureCoordinator(
                             if (retry.options.size > cur.options.size) {
                                 RunLog.i("选项区放大二次识别补齐 ${retry.options.size - cur.options.size} 个漏项（共 ${retry.options.size} 项，区域 y $yTop-$yBottom）")
                                 DefenseCounters.roiRestored.incrementAndGet()
+                                roiHit = true
                                 snap = retry
                             } else if (cur.options.isEmpty()) {
                                 RunLog.i("选项区放大二次识别恢复 ${retry.options.size} 个选项（区域 y $yTop-$yBottom）")
                                 DefenseCounters.roiRestored.incrementAndGet()
+                                roiHit = true
                                 snap = retry
                             }
                         }
@@ -285,6 +295,7 @@ class CaptureCoordinator(
                             if (retry != null && goodAfter > goodBefore) {
                                 RunLog.i("投影行带兜底恢复 ${added.size} 行：${(added + proj).map { it.text }.distinct()}")
                                 DefenseCounters.rowBandRestored.incrementAndGet()
+                                rowBandHit = true
                                 snap = retry
                             }
                         }
@@ -333,6 +344,11 @@ class CaptureCoordinator(
             null
         }
         if (snap != null) {
+            lastSource = when {
+                roiHit -> "OCR+ROI补齐"
+                rowBandHit -> "OCR+投影行带"
+                else -> "OCR"
+            }
             ocrFallbackCount++
             DefenseCounters.ocrFallback.incrementAndGet()
             RunLog.i("OCR 兜底成功：题干=${snap.stem.take(20)} 选项=${snap.options.size}")

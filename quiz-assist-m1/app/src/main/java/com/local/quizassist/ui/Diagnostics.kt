@@ -133,6 +133,26 @@ object Diagnostics {
             sb.appendLine("$k = $v")
         }
         sb.appendLine()
+
+        // 11. 最近一次采集快照（升级计划 P3：报告时刻的屏幕解析结果）
+        sb.appendLine("---- 11. 最近一次采集快照 ----")
+        val ds = com.local.quizassist.engine.DiagnosticsSnapshot
+        if (ds.updatedAt.isEmpty()) {
+            sb.appendLine("<本进程尚未成功采集>")
+        } else {
+            sb.appendLine("时间=${ds.updatedAt} 来源=${ds.source}")
+            sb.appendLine("题干=${ds.stem}")
+            sb.appendLine("题型=${ds.type}")
+            sb.appendLine("选项=${ds.optionsSummary}")
+            sb.appendLine("翻页按钮=${ds.nextButton}")
+        }
+        sb.appendLine()
+
+        // 12. 最近一帧 OCR 原始框清单（升级计划 P3：清洗前证据，漏行/并框文本层可判）
+        sb.appendLine("---- 12. 最近一帧 OCR 原始框（last_ocr_boxes.txt，清洗前）----")
+        val rawBoxes = readFile(context, "last_ocr_boxes.txt")
+        sb.appendLine(if (rawBoxes.isBlank()) "<空：本进程尚未跑过 OCR>" else rawBoxes)
+        sb.appendLine()
         sb.appendLine("======== 诊断结束 ========")
 
         val file = File(context.filesDir, FILE_NAME)

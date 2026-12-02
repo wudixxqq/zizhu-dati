@@ -211,6 +211,11 @@ class QuizFlowController(
             var snapshot: ScreenSnapshot = captured
 
             RunLog.i("第 $loopCount 轮：题干=${snapshot.stem.take(28)} | 选项=${snapshot.options.size} | 类型=${snapshot.type}")
+            // 诊断升级 P3：报告第 11 节数据源——记录本轮实际采集来源与解析结果
+            DiagnosticsSnapshot.update(
+                snapshot,
+                captureCoordinator?.lastSource ?: if (captureCoordinator == null) "仅节点" else ""
+            )
             // 答案预览实时化：本轮快照到手 → 先清掉上一题答案（旧答案比无答案更具误导性），
             // 决策产出后立即填充（见下方 when 之前的 onProgress）
             listener?.onProgress(stats, snapshot.stem, AnswerPreview.PENDING)

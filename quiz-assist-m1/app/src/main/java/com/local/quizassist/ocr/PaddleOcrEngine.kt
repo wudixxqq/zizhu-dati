@@ -132,8 +132,24 @@ class PaddleOcrEngine(
                 Log.w(TAG, "PP-OCR 推理失败: ${t.message}")
                 emptyList()
             }
+            dumpRawBoxes(boxes)
             boxesToLines(boxes)
         }
+
+    /**
+     * 诊断升级 P3：最近一帧**清洗前**原始框清单落盘（报告第 12 节数据源）。
+     * 每主识别帧覆盖写 ~2KB；失败静默——绝不影响识别主链路。
+     * ROI/投影等救援帧不覆盖（保留主档帧，才能对照「漏行/并框」原始证据）。
+     */
+    private fun dumpRawBoxes(boxes: List<com.local.quizassist.ocr.ppocr.OcrBox>) {
+        runCatching {
+            java.io.File(context.filesDir, "last_ocr_boxes.txt").writeText(
+                boxes.joinToString("\n") { b ->
+                    "「${b.text}」 conf=${String.format(java.util.Locale.US, "%.3f", b.score)} 中心=(${b.centerX},${b.centerY})"
+                }
+            )
+        }
+    }
 
     /**
      * P0（docs/stall-loop-investigation.md）：选项区放大二次识别。
