@@ -93,17 +93,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 分享诊断报告：报告生成逻辑不变（Diagnostics.export 写入 files/diagnose.txt），
-     * 通过 FileProvider + 系统分享面板（ACTION_SEND）把文件发给微信等已安装应用。
+     * 分享诊断报告：报告生成逻辑不变（Diagnostics.export 写入 files/diagnose.txt）。
+     * P4 升级：附带最近一帧 OCR 原图的压缩 JPEG（diagnose_share.jpg），
+     * 双文件走 ACTION_SEND_MULTIPLE；图片生成失败自动退回单 txt 流（原行为），
+     * 分享主链路永不因附件失败而中断。
      */
     private fun shareDiagnostics() {
         RunLog.init(applicationContext)
         val result = runCatching {
             val file = Diagnostics.export(this)
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-            Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_STREAM, uri)
+            val txtUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val jpgUri = runCatching { compressCaptureToJpeg()?.let {
+                FileProvider.getUriForFile(this, "$packageName.fileprovider", it)
+            } }.getOrNull()
+            val uris = listOfNotNull(txtUri, jpgUri)
+            Intent().apply {
+                if (uris.size > 1) {
+                    action = Intent.ACTION_SEND_MULTIPLE
+                    type = "*/*"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                } else {
+                    action = Intent.ACTION_SEND
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                }
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }
@@ -117,6 +130,36 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.share_failed, e.message ?: "未知错误"),
                 Toast.LENGTH_LONG
             ).show()
+        }
+    }
+
+    /**
+     * debug_capture.png → diagnose_share.jpg：长边 ≤1080、质量 60。
+     * 原图缺失/解码失败返回 null（分享退回单 txt 流）。
+     */
+    private fun compressCaptureToJpeg(): java.io.File? {
+        val src = java.io.File(filesDir, "debug_capture.png")
+        if (!src.exists()) return null
+        val bmp = android.graphics.BitmapFactory.decodeFile(src.absolutePath) ?: return null
+        val out = java.io.File(filesDir, "diagnose_share.jpg")
+        return try {
+            val maxSide = maxOf(bmp.width, bmp.height)
+            val scaled = if (maxSide > 1080) {
+                val r = 1080f / maxSide
+                android.graphics.Bitmap.createScaledBitmap(
+                    bmp, (bmp.width * r).toInt().coerceAtLeast(1),
+                    (bmp.height * r).toInt().coerceAtLeast(1), true
+                )
+            } else bmp
+            out.outputStream().use {
+                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 60, it)
+            }
+            if (scaled !== bmp) scaled.recycle()
+            out
+        } catch (t: Throwable) {
+            null
+        } finally {
+            bmp.recycle()
         }
     }
 
