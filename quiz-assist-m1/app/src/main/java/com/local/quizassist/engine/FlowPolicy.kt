@@ -116,15 +116,31 @@ object FlowPolicy {
      * ④ 选项行**行中内嵌 B~F 标签**（真机 2026-12-02 18:37 q63：B「清除口腔内异物开放气道」与
      *    C「心脏按压」被 det 并成一行「…开放气道C。心脏按压」，两行都是长文本，①②③全不命中，
      *    并框原样保留 → 并框防御只能 PAUSE 报人工）。内嵌标签即并框特征，触发 ROI/投影拆行。
-     *    误触代价近零：ROI/投影采纳条件都是「选项只增不减」，合法长文本不受影响。
+     *    误触代价近零：ROI/投影采纳条件都是「选项只增不减」，合法长文本不受影响；
+     * ⑤ 标签序列不连续（真机 2026-12-02 18:49 q93：「A.风险评价」整行漏检，主档标签=[B,C,D,E]，
+     *    答案「风险评价」被模糊兜底硬塞给「风险分级」行 → 冲突 PAUSE「命中多个屏幕选项」）。
+     *    小程序选项标签永远从 A 连续编号——缺 A 或中间断号 = 漏行铁证。
      */
-    fun needsRoiRecovery(optionTexts: List<String>): Boolean =
+    fun needsRoiRecovery(optionTexts: List<String>, labels: List<String?> = emptyList()): Boolean =
         optionTexts.isEmpty() || optionTexts.size == 1 ||
             optionTexts.any { it.isNotBlank() && it.length <= 2 } ||
-            optionTexts.any { mergedBoxLabel.containsMatchIn(it) }
+            optionTexts.any { mergedBoxLabel.containsMatchIn(it) } ||
+            hasLabelGap(labels)
 
     /** 并框特征：汉字后紧跟「B~F 字母 + 选项分隔符」（正常选项行标签永远在行首） */
     private val mergedBoxLabel = Regex("[\\u4e00-\\u9fa5][B-F][.、．。:：]")
+
+    /**
+     * 标签缺号判定：非空单字母标签（A~F）排序后必须恰为从 A 起的连续序列。
+     * [B,C,D,E]→缺 A→true；[A,C,D]→断号→true；[A,B,C,D]→false；全无标签→false。
+     */
+    fun hasLabelGap(labels: List<String?>): Boolean {
+        val ls = labels.filterNotNull().map { it.trim().uppercase() }
+            .filter { it.length == 1 && it[0] in 'A'..'F' }
+            .map { it[0] }.distinct().sorted()
+        if (ls.isEmpty()) return false
+        return ls != ('A'..'F').take(ls.size).toList()
+    }
 
     /** 翻页结果（纯数据，便于单测与给出准确的暂停原因） */
     enum class TurnOutcome {

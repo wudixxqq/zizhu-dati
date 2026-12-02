@@ -164,7 +164,7 @@ class CaptureCoordinator(
                 // 单字符数字/笔画稀疏项是 det 弱区，「选项=2:[长文,5]」丢 6/7 就是这种半漏状态。
                 val cur = snap
                 if (cur != null && cur.stem.isNotBlank() && !cur.isSubmitScreen &&
-                    FlowPolicy.needsRoiRecovery(cur.options.map { it.text })
+                    FlowPolicy.needsRoiRecovery(cur.options.map { it.text }, cur.options.map { it.label })
                 ) {
                     val navTop = filtered
                         .filter { it.text.contains("试卷") || it.text.contains("上一") || it.text.contains("下一") }
@@ -239,7 +239,7 @@ class CaptureCoordinator(
                 // 对选项区做像素行投影找文本带 → 逐带直识（含对比度拉伸）→ 替换主档破行重解析。
                 val cur3 = snap
                 if (cur3 != null && cur3.stem.isNotBlank() && !cur3.isSubmitScreen &&
-                    FlowPolicy.needsRoiRecovery(cur3.options.map { it.text })
+                    FlowPolicy.needsRoiRecovery(cur3.options.map { it.text }, cur3.options.map { it.label })
                 ) {
                     val navTop3 = filtered
                         .filter { it.text.contains("试卷") || it.text.contains("上一") || it.text.contains("下一") }

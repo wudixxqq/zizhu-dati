@@ -97,6 +97,22 @@ class MergedBoxDefenseTest {
     }
 
     @Test
+    fun `ROI触发面-标签缺号漏行-真机q93`() {
+        // 真机 2026-12-02 18:49 q93：屏幕 5 选项（A.风险评价…E.风险分级），主档漏读 A 行，
+        // 标签=[B,C,D,E] 全部长文本 → 旧触发面①~④全不命中，答案「风险评价」被模糊兜底
+        // 硬塞给「风险分级」→ 冲突 PAUSE。新条件⑤：标签缺 A = 漏行铁证 → 触发救援。
+        val texts = listOf("典型措施制定", "风险点识别", "危险源辨识", "风险分级")
+        assertTrue("缺 A 必须触发", FlowPolicy.needsRoiRecovery(texts, listOf("B", "C", "D", "E")))
+        assertTrue("中间断号（缺 B）必须触发", FlowPolicy.needsRoiRecovery(texts, listOf("A", "C", "D", "E")))
+        // 连续 A 起序列不触发
+        assertFalse(FlowPolicy.needsRoiRecovery(texts, listOf("A", "B", "C", "D")))
+        // 无标签（字母全丢失/判断题式布局）不参与缺号判定（文本取长避开条件②短选项规则）
+        assertFalse(FlowPolicy.needsRoiRecovery(listOf("口对口人工呼吸法", "胸外心脏按压法"), listOf(null, null)))
+        // 字母丢失（null）不参与缺号判定：[A,null,C] 排序 [A,C] vs 期望 [A,B] → 触发（B 行标签与正文同失，可疑）
+        assertTrue(FlowPolicy.needsRoiRecovery(texts, listOf("A", null, "C")))
+    }
+
+    @Test
     fun `真机1255场景-C行整行误读时不得包含窃取错点`() {
         // rec 把 C「一、二」读成「—」（正文归一化后为空），B「一」也误读；
         // 答案「一、二」经包含命中 A「二」0.95 → 修复前 Click idx0 又错点「二」。
