@@ -110,13 +110,21 @@ object FlowPolicy {
     const val STEM_SCORE_MARGIN = 0.05
 
     /**
-     * 选项区放大二次识别（ROI）触发判定（docs/stall-loop-investigation.md P0 + 两次扩展）：
+     * 选项区放大二次识别（ROI）触发判定（docs/stall-loop-investigation.md P0 + 多次扩展）：
      * ① 选项=0（q28 全漏）；② 存在 ≤2 字短选项（q7 数字6半漏）；
-     * ③ 只有 1 个选项（真机 q41 12:39：B/C 两行并框成「二一、二」，选择题单选项必为坏帧）。
+     * ③ 只有 1 个选项（真机 q41 12:39：B/C 两行并框成「二一、二」，选择题单选项必为坏帧）；
+     * ④ 选项行**行中内嵌 B~F 标签**（真机 2026-12-02 18:37 q63：B「清除口腔内异物开放气道」与
+     *    C「心脏按压」被 det 并成一行「…开放气道C。心脏按压」，两行都是长文本，①②③全不命中，
+     *    并框原样保留 → 并框防御只能 PAUSE 报人工）。内嵌标签即并框特征，触发 ROI/投影拆行。
+     *    误触代价近零：ROI/投影采纳条件都是「选项只增不减」，合法长文本不受影响。
      */
     fun needsRoiRecovery(optionTexts: List<String>): Boolean =
         optionTexts.isEmpty() || optionTexts.size == 1 ||
-            optionTexts.any { it.isNotBlank() && it.length <= 2 }
+            optionTexts.any { it.isNotBlank() && it.length <= 2 } ||
+            optionTexts.any { mergedBoxLabel.containsMatchIn(it) }
+
+    /** 并框特征：汉字后紧跟「B~F 字母 + 选项分隔符」（正常选项行标签永远在行首） */
+    private val mergedBoxLabel = Regex("[\\u4e00-\\u9fa5][B-F][.、．。:：]")
 
     /** 翻页结果（纯数据，便于单测与给出准确的暂停原因） */
     enum class TurnOutcome {

@@ -84,6 +84,19 @@ class MergedBoxDefenseTest {
     }
 
     @Test
+    fun `ROI触发面-行中内嵌标签并框-真机q63`() {
+        // 真机 2026-12-02 18:37 q63：B/C 两行被 det 并框成「清除口腔内异物开放气道C。心脏按压」，
+        // 两行均长文本（①②③不命中）→ 旧触发面漏掉，并框原样保留只能 PAUSE 报人工。
+        // 新条件④：汉字后紧跟 B~F 标签+分隔符 = 并框特征 → 触发 ROI/投影拆行。
+        assertTrue("内嵌 C。标签必须触发",
+            FlowPolicy.needsRoiRecovery(listOf("口对口人工呼吸", "清除口腔内异物开放气道C。心脏按压")))
+        // 正常行首标签不算并框（标签前没有汉字）
+        assertFalse(FlowPolicy.needsRoiRecovery(listOf("A. 口对口人工呼吸", "B. 清除口腔内异物开放气道", "C. 心脏按压")))
+        // 合法正文含字母但不带分隔符不误触
+        assertFalse(FlowPolicy.needsRoiRecovery(listOf("AB型血患者", "O型血患者")))
+    }
+
+    @Test
     fun `真机1255场景-C行整行误读时不得包含窃取错点`() {
         // rec 把 C「一、二」读成「—」（正文归一化后为空），B「一」也误读；
         // 答案「一、二」经包含命中 A「二」0.95 → 修复前 Click idx0 又错点「二」。
