@@ -4,6 +4,7 @@ import com.local.quizassist.core.matcher.QuestionMatcher
 import com.local.quizassist.core.model.BankOption
 import com.local.quizassist.core.model.Question
 import com.local.quizassist.core.model.QuestionType
+import com.local.quizassist.engine.DefenseCounters
 import com.local.quizassist.engine.FlowPolicy
 import com.local.quizassist.engine.MatchDecider
 import com.local.quizassist.engine.model.FlowDecision
@@ -76,8 +77,7 @@ class MergedBoxDefenseTest {
     }
 
     @Test
-    fun `ROI触发面-空单短选项`() {
-        assertTrue(FlowPolicy.needsRoiRecovery(emptyList()))
+    fun `ROI触发面-空单短选项`() {        assertTrue(FlowPolicy.needsRoiRecovery(emptyList()))
         assertTrue("单选项（并框坏帧）必须触发", FlowPolicy.needsRoiRecovery(listOf("二一、二")))
         assertTrue(FlowPolicy.needsRoiRecovery(listOf("长文本选项内容", "5")))
         assertFalse(FlowPolicy.needsRoiRecovery(listOf("半卧位", "复原体位", "仰卧位", "俯卧位")))
@@ -141,5 +141,38 @@ class MergedBoxDefenseTest {
             .decide(snap(listOf("二", "一", "1")))
         assertTrue("数字等价命中应正常（或至少不因窃取防御暂停），实际=$d",
             d !is FlowDecision.Pause || !d.reason.contains("其他选项完全相同"))
+    }
+
+    @Test
+    fun `DefenseCounters-防御与冲突通道计数`() {
+        // 升级计划 P2：埋点必须与既有暂停路径同触发点（只计数、不改判定）
+        DefenseCounters.reset()
+        try {
+            // 并框防御
+            MatchDecider(QuestionMatcher(listOf(q41))).decide(snap(listOf("二一、二")))
+            assertEquals(1, DefenseCounters.mergedBoxPause.get())
+            // 包含窃取防御
+            MatchDecider(QuestionMatcher(listOf(q41))).decide(snap(listOf("二", "—", "—")))
+            assertEquals(1, DefenseCounters.stolenPause.get())
+            // 冲突暂停：屏幕仅「风险分级」行，答案「风险评价」经模糊兜底撞同一行，
+            // 一对一分配无法消解 → conflictPause 计数（真机 q93 同型）
+            val q93 = Question(
+                QuestionType.MULTIPLE, "企业风险分级管控组织实施哪些工作",
+                listOf(BankOption('A', "风险分级"), BankOption('B', "风险评价")),
+                "AB", listOf("风险分级", "风险评价")
+            )
+            val d = MatchDecider(QuestionMatcher(listOf(q93)))
+                .decide(snap(listOf("风险分级"), stem = "企业风险分级管控组织实施哪些工作"))
+            assertTrue("应冲突暂停，实际=$d",
+                d is FlowDecision.Pause && d.reason.startsWith("答案文字命中多个屏幕选项"))
+            assertEquals(1, DefenseCounters.conflictPause.get())
+            // 报告口径：snapshot 键值与计数一致
+            val map = DefenseCounters.snapshot().toMap()
+            assertEquals(1, map["并框防御触发"])
+            assertEquals(1, map["包含窃取防御触发"])
+            assertEquals(1, map["冲突暂停(重采后仍冲突)"])
+        } finally {
+            DefenseCounters.reset()
+        }
     }
 }

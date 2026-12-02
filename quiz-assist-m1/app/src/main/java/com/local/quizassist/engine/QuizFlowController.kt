@@ -256,9 +256,12 @@ class QuizFlowController(
                 missRetry < FlowPolicy.ANSWER_MISS_RETRY_TIMES
             ) {
                 missRetry++
-                if (missRetry == 1) RunLog.i(
-                    "渲染时序自愈启动（${FlowPolicy.transientPauseKind(decision.reason)}）：${decision.reason.take(30)}"
-                )
+                if (missRetry == 1) {
+                    val kind = FlowPolicy.transientPauseKind(decision.reason)
+                    if (kind == "冲突类") DefenseCounters.missRetryConflict.incrementAndGet()
+                    else DefenseCounters.missRetryChar.incrementAndGet()
+                    RunLog.i("渲染时序自愈启动（$kind）：${decision.reason.take(30)}")
+                }
                 delay(FlowPolicy.ANSWER_MISS_RETRY_INTERVAL_MS)
                 if (!isRunning || isPaused) break
                 val fresh = runCatching { captureCoordinator?.capture() }.getOrNull() ?: break
@@ -267,6 +270,7 @@ class QuizFlowController(
                 val stillTransient = decision is FlowDecision.Pause &&
                     FlowPolicy.isTransientRenderPause(decision.reason)
                 if (!stillTransient) {
+                    DefenseCounters.missResolved.incrementAndGet()
                     RunLog.i("渲染时序自愈：第 $missRetry 次重采（选项=${fresh.options.size}）后判定已变化，按新帧处理")
                     snapshot = fresh
                 }

@@ -61,6 +61,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                     "答案共识消歧：${candidates.size} 道候选点击目标完全一致 " +
                         "(${consensus.first()})，无需确定具体题目，直接作答"
                 )
+                DefenseCounters.disambigConsensus.incrementAndGet()
                 chosen.question
             } else if (maxHit >= 1 && winners.size == 1) {
                 val chosen = candidates[winners.first()]
@@ -68,6 +69,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                     "歧义消解：候选「${chosen.question.stem.take(24)}」答案命中 " +
                         "${maxHit}/${chosen.question.answerTexts.size}（其余候选命中更少），按它作答"
                 )
+                DefenseCounters.disambigHits.incrementAndGet()
                 chosen.question
             } else if (winners.size > 1 && maxHit >= 1 && run {
                     // 命中数并列 → **题干得分维度**消歧（真机 q7 数字题 2026-11-29 10:41）：
@@ -86,6 +88,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                         "${String.format(java.util.Locale.US, "%.2f", best.score)} 显著高于次高 " +
                         "${String.format(java.util.Locale.US, "%.2f", secondScore)}（命中数并列），按它作答"
                 )
+                DefenseCounters.disambigScore.incrementAndGet()
                 best.question
             } else {
                 // 无法唯一确定：把候选题干展示出来（附命中数便于排查），请用户对照屏幕判断
@@ -146,6 +149,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
         }
 
         if (!screenMatch.isComplete) {
+            if (screenMatch.conflict) DefenseCounters.conflictPause.incrementAndGet()
             val reason = when {
                 screenMatch.conflict -> "答案文字命中多个屏幕选项（歧义）"
                 screenMatch.unmatchedAnswers.isNotEmpty() -> "屏幕未找到答案文字：${screenMatch.unmatchedAnswers.joinToString("、")}"
@@ -184,6 +188,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
             if (merged != null) {
                 val onText = snapshot.optionTexts.getOrElse(merged.optionIndex) { "" }
                 RunLog.w("并框防御：答案「${merged.answerText}」命中的选项「$onText」含其他选项文字，暂停防错点")
+                DefenseCounters.mergedBoxPause.incrementAndGet()
                 return FlowDecision.Pause(
                     "疑似OCR并框：命中选项含其他选项文字（点击可能落错行），请人工点选正确选项",
                     listOf("idx=${merged.optionIndex} $onText"),
@@ -221,6 +226,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
             if (stolen != null) {
                 val onText = snapshot.optionTexts.getOrElse(stolen.optionIndex) { "" }
                 RunLog.w("包含窃取防御：答案「${stolen.answerText}」拟点的「$onText」恰为题库其他选项原文，暂停防错点")
+                DefenseCounters.stolenPause.incrementAndGet()
                 return FlowDecision.Pause(
                     "疑似误读错位：目标选项与题库其他选项完全相同（答案行可能未被读出），请人工点选正确选项",
                     listOf("idx=${stolen.optionIndex} $onText"),

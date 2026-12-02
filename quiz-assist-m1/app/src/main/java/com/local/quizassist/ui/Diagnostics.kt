@@ -126,6 +126,13 @@ object Diagnostics {
         }.getOrNull()
         sb.appendLine("微信版本: ${wechat ?: "<未安装>"}")
         sb.appendLine()
+
+        // 10. 防御与救援统计（升级计划 P2：各通道触发累计，量化救援成功率）
+        sb.appendLine("---- 10. 防御与救援统计（进程启动以来累计）----")
+        com.local.quizassist.engine.DefenseCounters.snapshot().forEach { (k, v) ->
+            sb.appendLine("$k = $v")
+        }
+        sb.appendLine()
         sb.appendLine("======== 诊断结束 ========")
 
         val file = File(context.filesDir, FILE_NAME)

@@ -194,9 +194,11 @@ class CaptureCoordinator(
                         ) {
                             if (retry.options.size > cur.options.size) {
                                 RunLog.i("选项区放大二次识别补齐 ${retry.options.size - cur.options.size} 个漏项（共 ${retry.options.size} 项，区域 y $yTop-$yBottom）")
+                                DefenseCounters.roiRestored.incrementAndGet()
                                 snap = retry
                             } else if (cur.options.isEmpty()) {
                                 RunLog.i("选项区放大二次识别恢复 ${retry.options.size} 个选项（区域 y $yTop-$yBottom）")
+                                DefenseCounters.roiRestored.incrementAndGet()
                                 snap = retry
                             }
                         }
@@ -282,6 +284,7 @@ class CaptureCoordinator(
                             val goodAfter = retry?.options?.count { com.local.quizassist.core.TextNormalizer.normalizeOption(it.text).isNotEmpty() } ?: 0
                             if (retry != null && goodAfter > goodBefore) {
                                 RunLog.i("投影行带兜底恢复 ${added.size} 行：${(added + proj).map { it.text }.distinct()}")
+                                DefenseCounters.rowBandRestored.incrementAndGet()
                                 snap = retry
                             }
                         }
@@ -308,6 +311,7 @@ class CaptureCoordinator(
                             retry.options.size >= cur4.options.size
                         ) {
                             RunLog.i("区域底带放大补识别恢复翻页坐标 (${retry.nextButtonCenter.x},${retry.nextButtonCenter.y})")
+                            DefenseCounters.navBandRestored.incrementAndGet()
                             snap = retry
                         }
                     }
@@ -330,6 +334,7 @@ class CaptureCoordinator(
         }
         if (snap != null) {
             ocrFallbackCount++
+            DefenseCounters.ocrFallback.incrementAndGet()
             RunLog.i("OCR 兜底成功：题干=${snap.stem.take(20)} 选项=${snap.options.size}")
         } else {
             RunLog.w("OCR 兜底未解析出题目结构")
