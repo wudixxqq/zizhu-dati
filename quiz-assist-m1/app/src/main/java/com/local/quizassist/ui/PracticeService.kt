@@ -33,6 +33,7 @@ class PracticeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         practiceSession = PracticeSession(this).also { it.attachService(this) }
     }
 
@@ -103,6 +104,7 @@ class PracticeService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        instance = null
         runCatching { practiceSession.stopPractice() }
         super.onDestroy()
     }
@@ -124,5 +126,13 @@ class PracticeService : Service() {
         const val ACTION_STOP = "com.local.quizassist.action.STOP"
         /** adb 回归专用：唤出面板的同时直接启动主循环（跳过手动「开始」） */
         const val EXTRA_AUTO = "auto"
+
+        /**
+         * 服务存活标志（诊断报告 P1）：替代已过时的 ActivityManager.getRunningServices
+         * ——API 26+ 起该 API 只保证返回本进程服务且逐步失效，自持标志最可靠。
+         */
+        @Volatile
+        private var instance: PracticeService? = null
+        fun isAlive(): Boolean = instance != null
     }
 }
