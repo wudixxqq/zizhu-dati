@@ -93,10 +93,17 @@ class NavEdgeClipTest {
             )
         }
         println("清洗后行 = " + lines.joinToString(" | ") { "${it.text}@${it.center.x},${it.center.y}" })
-        // 与生产同规则的面板遮罩（失败帧面板顶边实测 1806）
-        val filtered = com.local.quizassist.engine.PanelMask.filterOut(
-            lines, com.local.quizassist.engine.PanelMask.RectI(0, 1806, 1080, 2340)
-        )
+        // 与生产同规则的面板遮罩（失败帧面板顶边实测 1806）。
+        // 注意：本夹具是裁剪图本地坐标，全屏固定顶部带 [0,475] 不适用 → 该用例关闭顶部带
+        val savedPolicy = com.local.quizassist.engine.PanelMask.topBandPolicy
+        com.local.quizassist.engine.PanelMask.topBandPolicy = com.local.quizassist.engine.PanelMask.NoTopBand
+        val filtered = try {
+            com.local.quizassist.engine.PanelMask.filterOut(
+                lines, com.local.quizassist.engine.PanelMask.RectI(0, 1806, 1080, 2340)
+            )
+        } finally {
+            com.local.quizassist.engine.PanelMask.topBandPolicy = savedPolicy
+        }
         val snap = com.local.quizassist.engine.OcrScreenParser.parse(filtered)
         assertTrue("应解析出快照", snap != null)
         println("解析结果：选项=${snap!!.options.size} hasNext=${snap.hasNextButton} 翻页坐标=${snap.nextButtonCenter}")
