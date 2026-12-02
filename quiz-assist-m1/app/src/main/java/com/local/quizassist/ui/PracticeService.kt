@@ -109,12 +109,15 @@ class PracticeService : Service() {
         super.onDestroy()
     }
 
-    /** 写本地崩溃日志，供 adb 拉取排查 */
+    /** 写本地崩溃日志（环形上限，与 RunLog 同策略防无限膨胀），供 adb 拉取排查 */
     private fun crashLog(message: String) {
         runCatching {
-            java.io.File(filesDir, "crash_log.txt").appendText(
-                "${System.currentTimeMillis()} $message\n"
-            )
+            val f = java.io.File(filesDir, "crash_log.txt")
+            f.appendText("${System.currentTimeMillis()} $message\n")
+            val lines = runCatching { f.readLines() }.getOrDefault(emptyList())
+            if (lines.size > CRASH_LOG_MAX_LINES) {
+                f.writeText(lines.takeLast(CRASH_LOG_MAX_LINES).joinToString("\n") + "\n")
+            }
         }
     }
 
@@ -134,5 +137,8 @@ class PracticeService : Service() {
         @Volatile
         private var instance: PracticeService? = null
         fun isAlive(): Boolean = instance != null
+
+        /** 崩溃日志环形上限（行）：只追加会无限膨胀，超限裁剪保留末尾 */
+        private const val CRASH_LOG_MAX_LINES = 500
     }
 }

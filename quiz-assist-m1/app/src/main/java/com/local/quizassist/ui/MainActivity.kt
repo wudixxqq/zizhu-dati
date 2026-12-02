@@ -103,6 +103,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun shareDiagnostics() {
         RunLog.init(applicationContext)
+        // 清理 P4 已回滚方案的残留附件（不再产生，旧安装设备可能留有）
+        runCatching { java.io.File(filesDir, "diagnose_share.jpg").delete() }
         val result = runCatching {
             val file = Diagnostics.export(this)
             val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
