@@ -94,6 +94,18 @@ class MergedBoxDefenseTest {
     }
 
     @Test
+    fun `真机q22-答案行横杠误读不得误判窃取`() {
+        // 真机 2026-12-02 18:25 q22：答案行「一、二」被 OCR 读成「—、二」，
+        // 归一化剥标点后与题库选项「二」相同 → 旧包含窃取判定把**已读出的答案行自己**
+        // 当成被窃取目标，屏幕明明有正确答案却 PAUSE。
+        // 修复后按原文比较：「—、二」≠「二」→ 正常点击答案行 idx1。
+        val d = MatchDecider(QuestionMatcher(listOf(q41)))
+            .decide(snap(listOf("—", "—、二", "二", "-")))
+        assertTrue("应点击答案行而非暂停，实际=$d", d is FlowDecision.Click)
+        assertEquals("答案「一、二」→ 误读行 idx1", listOf(1), (d as FlowDecision.Click).indices)
+    }
+
+    @Test
     fun `q28数字等价场景不被窃取防御误伤`() {
         // C 误读「1」≠ 任何题库选项原文 → 数字等价命中通道保持可用
         val d = MatchDecider(QuestionMatcher(listOf(q41)))

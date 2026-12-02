@@ -194,9 +194,13 @@ class MatchDecider(private val matcher: QuestionMatcher) {
 
         // 包含窃取检测（真机 q41 12:55 二次复现：C 行「一、二」被 rec 整行误读为「—」，
         // 答案「一、二」经包含通道命中 A 行「二」0.95 → 又错点成「二」）。
-        // 规则：非精确命中的目标行文字若**恰好等于题库中另一个选项**（非答案本身），
+        // 规则：非精确命中的目标行**原文**若恰好等于题库另一个选项的原文，
         // 说明该行已被那个选项明确占用，答案不能靠包含偷它 → 保守 PAUSE 给出正确答案。
         // （q28 数字等价场景不受影响：C 误读「1」不等于任何题库选项原文，仍可命中。）
+        // 原文比较而非归一化比较（真机 2026-12-02 18:25 q22 误报修复）：答案行「一、二」被
+        // 读成「—、二」时，归一化剥掉「—、」后与选项「二」相同 → 旧判定把**已读出的答案行
+        // 自己**当成被窃取目标，屏幕明明有正确答案却 PAUSE。原文「—、二」≠「二」即放行；
+        // 真窃取场景（q41：目标行原文就是「二」）仍被拦住。
         if (question.type != com.local.quizassist.core.model.QuestionType.JUDGE) {
             val stolen = screenMatch.matches.firstOrNull { m ->
                 if (m.score >= 0.999) return@firstOrNull false
@@ -208,9 +212,10 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                 // 「答案是行的子串」（共同特征字段：答案「物品混放」⊂ 行「物品混放导致火灾」）
                 // 是 OCR 截断的合法包含形态，由一对一分配处理，不能拦。
                 if (on.isEmpty() || on == ansNorm || !ansNorm.contains(on)) return@firstOrNull false
+                val raw = snapshot.options.getOrNull(m.optionIndex)?.text?.trim().orEmpty()
                 question.options.any { bo ->
                     val bn = TextNormalizer.normalizeOption(bo.text)
-                    bn.isNotEmpty() && bn != ansNorm && bn == on
+                    bn.isNotEmpty() && bn != ansNorm && bo.text.trim() == raw
                 }
             }
             if (stolen != null) {
