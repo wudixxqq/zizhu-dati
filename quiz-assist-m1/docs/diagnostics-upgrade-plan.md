@@ -134,26 +134,13 @@
 
 ---
 
-## P4 分享附带 OCR 原图（可选增强，独立提交）
+## P4 分享附带 OCR 原图（已回滚，2026-12-02 真机验证否决）
 
-### 4.1 图片压缩生成
-- 文件：`MainActivity.kt` `shareDiagnostics()`：
-  - `Diagnostics.export` 成功后，读 `files/debug_capture.png` → 长边缩到 ≤1080、JPEG 质量 60 → 写 `files/diagnose_share.jpg`
-  - 生成失败（无图/IO 异常）→ 自动退回单 txt 流（现状），不影响分享
-
-### 4.2 多流分享 Intent
-- 同函数：
-  ```kotlin
-  val uris = listOfNotNull(txtUri, jpgUri?.let { FileProvider.getUriForFile(...) })
-  send.type = if (uris.size > 1) "*/*" else "text/plain"
-  send.clipData = ClipData.newUri(contentResolver, "诊断报告", uris[0]).apply {
-      uris.drop(1).forEach { addClipDataRecord(it) }
-  }
-  send.putExtra(Intent.EXTRA_STREAM, uris[0])   // 兼容只读首流的接收端
-  ```
-- `file_paths.xml` 无需改（files-path "." 已覆盖）
-
-**验收**：真机分享到微信文件传输助手，确认两个附件均送达、txt 可直接打开、jpg 可读；微信以外接收端（邮件）验证多流兼容。
+> **回滚原因**：微信接收端对 SEND_MULTIPLE 多文件仅支持照片，txt+jpg 混合流被提示
+> 「仅支持照片多文件」拒收——而微信发送正是本功能的既定主场景（原始需求④）。
+> **替代已成立**：P3 报告第 12 节内嵌清洗前原始框清单，文本自含取证信息；
+> 原图需要时经 `adb exec-out run-as com.local.quizassist cat files/debug_capture.png` 拉取。
+> 实现提交 `59fb9b7` → 回滚提交恢复单 txt 流（计划预留的独立回滚生效）。
 
 ---
 
