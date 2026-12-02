@@ -245,24 +245,27 @@ class QuizFlowController(
             setState(FlowState.MATCHING)
             var decision = decider.decide(snapshot)
 
-            // 渲染时序自愈（真机 q7 数字6漏找 2026-11-29 10:25）：小程序翻页题干先渲染、
-            // 选项区异步淡入（实测滞后 ~5s）。「屏幕未找到答案文字」大概率是读到了残缺选项集，
-            // 直接 PAUSE 属误报——窗口内重采同题新帧重判，补齐渲染后自然命中；仍缺才暂停。
+            // 渲染时序自愈（真机 q7 数字6漏找 2026-11-29 10:25；q93 冲突类 2026-12-02 扩展）：
+            // 小程序翻页题干先渲染、选项区异步淡入（实测滞后 ~5s）。「屏幕未找到答案文字」
+            // 「题干命中歧义」「答案文字命中多个屏幕选项（冲突）」大概率是读到了残缺帧——
+            // 直接 PAUSE 属误报，窗口内重采同题新帧重判，补齐渲染后自然命中；仍异常才暂停。
+            // 白名单见 FlowPolicy.isTransientRenderPause（其余 Pause 一律不重采）。
             var missRetry = 0
             while (decision is FlowDecision.Pause &&
-                (decision.reason.startsWith("屏幕未找到答案文字") ||
-                    decision.reason.startsWith("题干命中")) &&
+                FlowPolicy.isTransientRenderPause(decision.reason) &&
                 missRetry < FlowPolicy.ANSWER_MISS_RETRY_TIMES
             ) {
                 missRetry++
+                if (missRetry == 1) RunLog.i(
+                    "渲染时序自愈启动（${FlowPolicy.transientPauseKind(decision.reason)}）：${decision.reason.take(30)}"
+                )
                 delay(FlowPolicy.ANSWER_MISS_RETRY_INTERVAL_MS)
                 if (!isRunning || isPaused) break
                 val fresh = runCatching { captureCoordinator?.capture() }.getOrNull() ?: break
                 if (fresh.stem != snapshot.stem) break   // 题目变了就不再按旧题重试
                 decision = decider.decide(fresh)
                 val stillTransient = decision is FlowDecision.Pause &&
-                    (decision.reason.startsWith("屏幕未找到答案文字") ||
-                        decision.reason.startsWith("题干命中"))
+                    FlowPolicy.isTransientRenderPause(decision.reason)
                 if (!stillTransient) {
                     RunLog.i("渲染时序自愈：第 $missRetry 次重采（选项=${fresh.options.size}）后判定已变化，按新帧处理")
                     snapshot = fresh

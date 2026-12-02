@@ -142,6 +142,25 @@ object FlowPolicy {
         return ls != ('A'..'F').take(ls.size).toList()
     }
 
+    /**
+     * 渲染时序自愈重采的 Pause 原因白名单（QuizFlowController 主循环使用）：
+     * ①「屏幕未找到答案文字…」——选项区异步淡入未完成，答案行缺失（真机 q7 既有场景）；
+     * ②「题干命中 N 道相似题目…」——半渲染帧题干带噪（既有场景）；
+     * ③「答案文字命中多个屏幕选项（歧义）」——**冲突类（真机 2026-12-02 q93 新增）**：
+     *    漏渲染行使某答案无处安放，模糊兜底把它硬塞给相邻行、与真答案撞车；
+     *    整行淡入完成后重采即可解开（A/B 探针实证：完整渲染帧现役参数即可读全 5 选项）。
+     * 其余 Pause（并框/窃取/未收录等）是帧内容问题而非时序问题，**不在重采范围**，
+     * 维持原暂停行为——白名单外的判定路径零改动。
+     */
+    fun isTransientRenderPause(reason: String): Boolean =
+        reason.startsWith("屏幕未找到答案文字") ||
+            reason.startsWith("题干命中") ||
+            reason.startsWith("答案文字命中多个屏幕选项")
+
+    /** 重采触发类别（日志追溯用）：冲突类单列，便于统计新增路径的实际触发情况 */
+    fun transientPauseKind(reason: String): String =
+        if (reason.startsWith("答案文字命中多个屏幕选项")) "冲突类" else "缺字类"
+
     /** 翻页结果（纯数据，便于单测与给出准确的暂停原因） */
     enum class TurnOutcome {
         /** 已检测到题目变化 */
