@@ -29,16 +29,14 @@ import com.local.quizassist.engine.model.QuizStats
  * 定位：默认贴顶水平居中（TYPE_APPLICATION_OVERLAY 恒在最上层，不被其他窗口遮挡），可自由拖动。
  * 状态高亮：运行=开始绿 / 暂停=暂停黄 / 停止=停止红，由 FlowState 单一驱动（见 applyButtonHighlight）。
  *
- * 可缩放（2026-11-29；2026-11-30 加入「关闭」按钮 → 5 按钮重算下限）：
+ * 可缩放（2026-11-29；2026-12-02 顶部行改版）：
  * · 右下角标准对角线抓手（float_resize_handle），拖拽**同时**调整宽高，实时生效；
  * · 窗口尺寸由 wrap_content 改为**显式像素宽高**（抓手拖拽是尺寸的唯一来源）；
  * · 未接管时保持固定默认尺寸（横向最大可用 × 纵向 425px），拖过抓手后由用户接管；
- * · 内部自适应：左列 width=0dp+weight=1 跟随窗口宽度换行（变窄换行、变宽铺开）；
- *   统计行数按剩余高度自适应；提示区 ScrollView 兜底 → 内容永不截断/溢出；
- * · 按钮区两档排布（持续缩小）：竖排 1×5 为默认；高度拖过竖排下限（228dp）且宽度
- *   ≥234dp 时自动改排 2×3 网格，可继续缩到 234×152dp——任何尺寸下五个按钮完整可点；
- * · 文本列保底 48dp（宽下限 竖排 156dp / 网格 234dp 均含此预留），底部不再预留整宽抓手条带
- *   ——抓手与两列横向不相交，纵向由高度下限净空保证。
+ * · 按钮行与状态文字同排（顶部行），**永不换行**：空间不足压缩状态文字（weight=1 + ellipsize），
+ *   宽度下限 300dp 由按钮行结构尺寸反推（见 PanelResize.MIN_WIDTH_DP）；
+ * · 统计/提示区整宽铺开：统计行数按剩余高度自适应；提示区 ScrollView 兜底 → 内容永不截断/溢出；
+ * · 抓手与顶部行的纵向净空由高度下限 150dp 保证（抓手顶边 118dp > 顶部行底边 40dp）。
  */
 @SuppressLint("InflateParams")
 class FloatingPanel(
@@ -61,7 +59,6 @@ class FloatingPanel(
 
     private var rootView: View? = null
     private var contentView: View? = null
-    private var buttonsView: View? = null
     private var alertBox: View? = null
     private var alertInner: View? = null
     private var handleView: View? = null
@@ -91,9 +88,6 @@ class FloatingPanel(
      * 用于「统计区让位」的计算（提示区优先保证完整可读）。
      */
     private var alertNaturalHeight = 0
-
-    /** 按钮列自然高度（px）：首次显示时测一次并缓存（布局外测量，不干扰布局） */
-    private var buttonsNaturalHeight = 0
 
     /** 上报面板实际边界（显示后与拖动时调用） */
     private fun reportBounds(view: View) {
@@ -146,9 +140,7 @@ class FloatingPanel(
         if (rootView != null) return
         val view = LayoutInflater.from(context).inflate(R.layout.view_floating_panel, null)
         rootView = view
-        appliedButtonCols = 1   // 新视图 = 新 GridLayout（XML columnCount=1），守卫状态同步复位
         contentView = view.findViewById(R.id.float_content)
-        buttonsView = view.findViewById(R.id.float_buttons)
         alertBox = view.findViewById(R.id.float_alert)
         alertInner = view.findViewById(R.id.float_alert_inner)
         handleView = view.findViewById(R.id.float_resize_handle)
@@ -182,7 +174,7 @@ class FloatingPanel(
         // 默认尺寸规范（2026-11-30）：贴顶 y=0 无间隙、横向最大可用、纵向固定 425px。
         // 尺寸与内容测量解耦——修复「统计/提示文字变短 → 面板异常缩小」。
         val def = PanelResize.defaultSize(
-            dm.widthPixels, dm.heightPixels, DEFAULT_HEIGHT_PX, margin, dp(PanelResize.GRID_MIN_HEIGHT_DP)
+            dm.widthPixels, dm.heightPixels, DEFAULT_HEIGHT_PX, margin, dp(PanelResize.MIN_HEIGHT_DP)
         )
         layoutParams = WindowManager.LayoutParams(
             def.width,
@@ -295,7 +287,7 @@ class FloatingPanel(
             // 杜绝「文字变短 → 面板异常缩小」。defaultSize 是屏幕尺寸的确定函数，重算稳定不震荡。
             // **只校正尺寸，绝不碰 x/y**：位置归拖拽管，几何同步拉位置会毁掉用户拖放结果。
             val def = PanelResize.defaultSize(
-                dm.widthPixels, dm.heightPixels, DEFAULT_HEIGHT_PX, margin, dp(PanelResize.GRID_MIN_HEIGHT_DP)
+                dm.widthPixels, dm.heightPixels, DEFAULT_HEIGHT_PX, margin, dp(PanelResize.MIN_HEIGHT_DP)
             )
             if (lp.width != def.width || lp.height != def.height) {
                 lp.width = def.width
@@ -304,22 +296,19 @@ class FloatingPanel(
             }
         }
 
-        // 统计行数自适应（只依赖窗口尺寸 + 状态行/提示区高度，不依赖统计行自身 → 不会自激）
+        // 统计行数自适应（只依赖窗口尺寸 + 顶部行/提示区高度，不依赖统计行自身 → 不会自激）
         val lines = adaptiveStatsLines(lp.width, lp.height)
         if (statsText?.maxLines != lines) {
             statsText?.maxLines = lines
             changed = true
         }
 
-        // 按钮排布档位同步（内容驱动路径恒为竖排；此处兜底覆盖任何尺寸来源）
-        applyButtonMode(lp.width, lp.height)
-
         if (changed) runCatching { windowManager.updateViewLayout(v, lp) }
         reportBounds(v)
     }
 
     /**
-     * 拖拽调整尺寸：宽高同步实时变化，高度下限按宽度分档（见 PanelResize 注释）。
+     * 拖拽调整尺寸：宽高同步实时变化，单档下限见 PanelResize。
      * 窗口整体始终留在屏幕内；用户接管后窗口不再随内容自动变化；
      * 提示区内容靠 ScrollView 滚动展示，绝不截断。
      */
@@ -332,7 +321,6 @@ class FloatingPanel(
             resizeStartX, resizeStartY, resizeStartWidth, resizeStartHeight,
             dx, dy,
             dp(PanelResize.MIN_WIDTH_DP), dp(PanelResize.MIN_HEIGHT_DP),
-            dp(PanelResize.GRID_MIN_WIDTH_DP), dp(PanelResize.GRID_MIN_HEIGHT_DP),
             dm.widthPixels - margin * 2, dm.heightPixels - margin * 2,
             dm.widthPixels, dm.heightPixels, margin
         )
@@ -341,146 +329,17 @@ class FloatingPanel(
         lp.y = rect.y
         lp.width = rect.width
         lp.height = rect.height
-        applyButtonMode(rect.width, rect.height)
         runCatching { windowManager.updateViewLayout(v, lp) }
         reportBounds(v)
     }
 
-    /**
-     * 按钮排布档位：高度低于竖排下限且宽度够放 2×3 网格 → columnCount=2，否则竖排 1 列。
-     * 判据与 PanelResize.minHeightFor 一致（宽度），钳制结果与档位永不矛盾。
-     * 只在 handler 队列（布局外）调用，columnCount 变化触发的重布局不会再回调到这里自激。
-     */
-    private fun applyButtonMode(width: Int, height: Int) {
-        val grid = buttonsView as? android.widget.GridLayout ?: return
-        val cols = if (PanelResize.useGrid(width, height, dp(PanelResize.GRID_MIN_WIDTH_DP), dp(PanelResize.MIN_HEIGHT_DP))) 2 else 1
-        setGridColumns(grid, cols)
-    }
-
-    /**
-     * 安全切换按钮排布档位（真机崩溃回归 2026-11-29 20:12）。
-     *
-     * GridLayout 布局时会把自动分配的行列下标**写回**子 View 的 LayoutParams：
-     * 2×2 态下「暂停/区域」列下标=1，此时把 columnCount 从 2 调回 1 会触发框架校验
-     * 「columnCount must be >= 子视图最大列下标」→ IllegalArgumentException 主线程崩溃
-     * （网格态拖回高面板必现；重置 spec 为 UNDEFINED 再改列数在部分 ROM 上仍会被
-     * validate() 按旧列数回写，不可靠）。
-     *
-     * 确定性方案：**列数只增不减**（首次进网格时 1→2 一次，之后不再改），
-     * 档位切换完全通过显式重写每个子 View 的 rowSpec/columnSpec 实现——
-     * 竖排 = 全部列 0、行 0..3；网格 = 行 i/2、列 i%2。显式 spec 不会被自动分配回写覆盖。
-     */
-    /** 已应用的按钮排布列数（档位守卫：无变化绝不触碰 layoutParams，
-     *  否则 布局→setGridColumns→requestLayout→布局 无限循环——真机/Robolectric 均实锤卡死） */
-    private var appliedButtonCols = 1
-
-    internal fun setGridColumns(grid: android.widget.GridLayout, cols: Int) {
-        if (appliedButtonCols == cols && (cols == 1 || grid.columnCount >= 2)) return
-        // 先提列数再写 spec：columnCount 1→2 校验恒安全（旧 spec 列下标 ≤0），
-        // 反过来先写列下标 1 的 spec 会被 onSetLayoutParams 按旧列数 1 当场拒绝（真机崩溃回归 20:12 同源校验）
-        if (cols == 2 && grid.columnCount < 2) grid.columnCount = 2   // 只增不减
-        val n = grid.childCount
-        for (i in 0 until n) {
-            val child = grid.getChildAt(i)
-            val lp = child.layoutParams as? android.widget.GridLayout.LayoutParams ?: continue
-            if (cols == 2) {
-                lp.rowSpec = android.widget.GridLayout.spec(i / 2)
-                lp.columnSpec = android.widget.GridLayout.spec(i % 2)
-            } else {
-                lp.rowSpec = android.widget.GridLayout.spec(i)
-                lp.columnSpec = android.widget.GridLayout.spec(0)
-            }
-            child.layoutParams = lp   // 触发 requestLayout，重排到新档位
-        }
-        appliedButtonCols = cols
-    }
-
     // ---------------- 内部尺寸计算 ----------------
 
-    /** 内容自然尺寸（改造前 wrap_content 面板的等价物） */
-    private data class NaturalSize(val width: Int, val height: Int)
-
     /**
-     * 内容自然尺寸（纯计算，不触碰任何视图属性）。
-     *
-     * · 宽度：文本按 Paint 量出的自然宽度取最大（上限 = 屏宽 - 按钮区 - 间距），
-     *   加按钮列与间距、内边距；
-     * · 高度：状态行 + 统计行（按最小行数计，与统计行自适应解耦）+ 提示区自然高度，
-     *   与按钮列高度取大者，再加上下内边距。
-     *
-     * 刻意**不使用 View.measure()**：那会改写子视图的测量缓存，
-     * 在布局过程中调用会与布局互相触发（死循环）。
+     * 顶部行高度（px）：状态文字行高与按钮行高（30dp）取大者。
+     * 纯算术（不调用 View.measure，避免布局过程互相触发）。
      */
-    private fun naturalSize(): NaturalSize {
-        val content = contentView ?: return NaturalSize(dp(240f), dp(190f))
-        val capPx = textCapPx()
-
-        var infoWidth = 0
-        listOf(statusText, statsText).forEach { tv ->
-            infoWidth = maxOf(infoWidth, naturalTextWidth(tv, capPx))
-        }
-        if (alertBox?.visibility == View.VISIBLE) {
-            listOf(alertStem, alertAnswer).forEach { tv ->
-                infoWidth = maxOf(infoWidth, naturalTextWidth(tv, capPx))
-            }
-        }
-        val statusH = lineHeightOf(statusText)
-        val statsH = MIN_STATS_LINES * lineHeightOf(statsText)
-        val infoH = PanelLayout.contentHeight(
-            statusHeight = statusH,
-            statsHeight = statsH,
-            statsMargin = topMarginOf(statsText),
-            alertHeight = alertNaturalHeight,
-            alertMargin = if (alertBox?.visibility == View.VISIBLE) topMarginOf(alertBox) else 0,
-            paddingTop = 0,
-            paddingBottom = 0
-        )
-        val buttonsH = buttonsColumnHeight()
-        val width = PanelLayout.naturalWidth(
-            infoWidth = infoWidth,
-            buttonsWidth = BUTTONS_WIDTH_DP.let { dp(it) },
-            gap = leftMarginOf(buttonsView),
-            paddingLeft = content.paddingLeft,
-            paddingRight = content.paddingRight
-        )
-        val height = PanelLayout.naturalHeight(
-            infoHeight = infoH,
-            buttonsHeight = buttonsH,
-            paddingTop = content.paddingTop,
-            paddingBottom = content.paddingBottom
-        )
-        return NaturalSize(width, height)
-    }
-
-    /** 文本的自然宽度（按行拆分取最长行，上限 capPx）——用 Paint 量，不触碰视图 */
-    private fun naturalTextWidth(tv: TextView?, capPx: Int): Int {
-        if (tv == null) return 0
-        val text = tv.text?.toString().orEmpty()
-        if (text.isEmpty()) return 0
-        var widest = 0f
-        text.split('\n').forEach { line ->
-            widest = maxOf(widest, tv.paint.measureText(line))
-        }
-        return widest.toInt().coerceAtMost(capPx)
-    }
-
-    /** 按钮列自然高度（4 个按钮 + 间距）：首次显示时测一次并缓存 */
-    private fun buttonsColumnHeight(): Int {
-        if (buttonsNaturalHeight > 0) return buttonsNaturalHeight
-        val buttons = buttonsView ?: return 0
-        buttons.measure(
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        )
-        buttonsNaturalHeight = buttons.measuredHeight
-        return buttonsNaturalHeight
-    }
-
-    /** 文本宽度上限：屏宽 - 按钮区 - 间距（与改造前 runtime maxWidth 规则一致） */
-    private fun textCapPx(): Int {
-        val dm = context.resources.displayMetrics
-        return ((dm.widthPixels / dm.density - 140f).coerceAtLeast(100f) * dm.density).toInt()
-    }
+    private fun topRowHeight(): Int = maxOf(lineHeightOf(statusText), dp(TOP_ROW_BUTTON_HEIGHT_DP))
 
     /** 文本行高（px）：优先用 TextView 自身的 lineHeight，回退到 Paint 度量 */
     private fun lineHeightOf(tv: TextView?): Int {
@@ -494,7 +353,7 @@ class FloatingPanel(
     /**
      * 统计行数自适应：按窗口剩余高度算出能显示多少行。
      * 提示区优先保留（答案完整可读），剩余高度才给统计区。
-     * 只依赖窗口尺寸 + 状态行/提示区高度，**不依赖统计行自身高度** → 不会自激。
+     * 只依赖窗口尺寸 + 顶部行/提示区高度，**不依赖统计行自身高度** → 不会自激。
      */
     private fun adaptiveStatsLines(windowWidth: Int, windowHeight: Int): Int {
         val tv = statsText ?: return MIN_STATS_LINES
@@ -503,7 +362,7 @@ class FloatingPanel(
         if (lineHeight <= 0) return MIN_STATS_LINES
 
         val inner = (windowHeight - content.paddingTop - content.paddingBottom).coerceAtLeast(0)
-        val statusH = lineHeightOf(statusText)
+        val rowH = topRowHeight()
         val statsMargin = topMarginOf(statsText)
         val alertH = if (alertBox?.visibility == View.VISIBLE) {
             topMarginOf(alertBox) + alertNaturalHeight
@@ -512,7 +371,7 @@ class FloatingPanel(
         }
         return PanelLayout.statsLines(
             innerHeight = inner,
-            statusHeight = statusH,
+            statusHeight = rowH,
             statsMargin = statsMargin,
             alertHeight = alertH,
             lineHeight = lineHeight,
@@ -520,9 +379,6 @@ class FloatingPanel(
             maxLines = MAX_STATS_LINES
         )
     }
-
-    private fun leftMarginOf(view: View?): Int =
-        (view?.layoutParams as? ViewGroup.MarginLayoutParams)?.leftMargin ?: 0
 
     private fun topMarginOf(view: View?): Int =
         (view?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0
@@ -551,7 +407,6 @@ class FloatingPanel(
         rootView?.let { runCatching { windowManager.removeView(it) } }
         rootView = null
         contentView = null
-        buttonsView = null
         alertBox = null
         alertInner = null
         handleView = null
@@ -742,8 +597,8 @@ class FloatingPanel(
         /** 统计行数上限（防止超长统计把面板撑得过高） */
         private const val MAX_STATS_LINES = 12
 
-        /** 按钮列宽度（dp）——布局里固定 74dp */
-        private const val BUTTONS_WIDTH_DP = 74f
+        /** 顶部行按钮高度（dp）——与布局 XML 的 30dp 保持一致，统计行自适应按此预留 */
+        private const val TOP_ROW_BUTTON_HEIGHT_DP = 30f
 
         /** 默认窗口高度（px，需求指定固定 425px）；横向宽度取屏幕最大可用值 */
         private const val DEFAULT_HEIGHT_PX = 425

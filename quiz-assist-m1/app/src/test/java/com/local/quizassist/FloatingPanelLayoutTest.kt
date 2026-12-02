@@ -3,12 +3,9 @@ package com.local.quizassist
 import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
-import android.view.ViewGroup
-import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
-import com.local.quizassist.engine.PanelLayout
 import com.local.quizassist.engine.PanelResize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -19,12 +16,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * 悬浮窗布局在**真实测量**下的表现（Robolectric，无真机）。
+ * 悬浮窗布局在**真实测量**下的表现（Robolectric，无真机；2026-12-02 顶部行改版）。
  *
- * 验证可缩放改造后的关键契约：
- * · 右下角抓手存在且定位在窗口右下角；
- * · 不同窗口尺寸下，左列宽度/文本换行/统计行数/提示区展示都自适应；
- * · 任何尺寸下都不出现文字被裁掉（内容可见）。
+ * 验证核心契约：
+ * · 五个按钮与状态文字**同一水平行**，任何合法尺寸下**绝不换行**、完整可点；
+ * · 空间不足压缩状态文字（单行省略号），按钮尺寸不变；
+ * · 统计/提示区整宽铺开，窗口变宽文字铺开、变窄换行，提示区 ScrollView 兜底；
+ * · 右下角抓手与顶部按钮行永不重叠。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -35,11 +33,14 @@ class FloatingPanelLayoutTest {
     private fun inflate(): View =
         LayoutInflater.from(context).inflate(R.layout.view_floating_panel, null)
 
-    private fun infoColumn(root: View): LinearLayout = root.findViewById(R.id.float_info)
-    private fun buttonsColumn(root: View): android.widget.GridLayout = root.findViewById(R.id.float_buttons)
+    private fun buttonsRow(root: View): View = root.findViewById(R.id.float_buttons)
     private fun statsText(root: View): TextView = root.findViewById(R.id.float_stats)
     private fun statusText(root: View): TextView = root.findViewById(R.id.float_status)
     private fun alertBox(root: View): ScrollView = root.findViewById(R.id.float_alert)
+
+    private val buttonIds = listOf(
+        R.id.float_start, R.id.float_pause, R.id.float_stop, R.id.float_region, R.id.float_close
+    )
 
     /** 把面板按指定窗口尺寸测量并布局 */
     private fun layout(root: View, widthPx: Int, heightPx: Int) {
@@ -50,12 +51,16 @@ class FloatingPanelLayoutTest {
         root.layout(0, 0, widthPx, heightPx)
     }
 
+    private fun minSizePx(): Pair<Int, Int> {
+        val d = context.resources.displayMetrics.density
+        return Pair((PanelResize.MIN_WIDTH_DP * d).toInt(), (PanelResize.MIN_HEIGHT_DP * d).toInt())
+    }
+
     @Test
     fun `右下角存在尺寸调整抓手`() {
         val root = inflate()
         val handle = root.findViewById<View>(R.id.float_resize_handle)
         assertNotNull("缺少缩放手柄", handle)
-        // 抓手挂在根 FrameLayout 的 bottom|end → 定位在窗口右下角
         val lp = handle.layoutParams as android.widget.FrameLayout.LayoutParams
         assertEquals(android.view.Gravity.BOTTOM or android.view.Gravity.END, lp.gravity)
     }
@@ -69,76 +74,115 @@ class FloatingPanelLayoutTest {
         assertTrue("抓手触控区过小", handle.layoutParams.height >= (24 * density).toInt())
     }
 
+    /**
+     * 根坐标系包围盒 [left, top, right, bottom]。
+     * Robolectric 未 attach 窗口时 getLocationInWindow 恒为 0，
+     * 改为沿父链累加 left/top（root.layout(0,0,w,h) 后即正确）。
+     */
+    private fun View.absBox(): IntArray {
+        var x = 0; var y = 0
+        var v: View? = this
+        while (v != null) {
+            x += v.left; y += v.top
+            v = v.parent as? View
+        }
+        return intArrayOf(x, y, x + width, y + height)
+    }
+
     @Test
-    fun `抓手不遮挡右侧按钮列`() {
+    fun `按钮与状态文字同一水平行`() {
+        val root = inflate()
+        val (minW, minH) = minSizePx()
+        layout(root, minW, minH)
+        val status = statusText(root).absBox()
+        // status 与按钮分属不同层级（float_top_row / float_buttons）→ 统一换算根坐标再比较
+        for (id in buttonIds) {
+            val b = root.findViewById<View>(id).absBox()
+            assertTrue(
+                "按钮与状态文字应同一水平行（status=${status.toList()} b=${b.toList()}）",
+                b[1] < status[3] && b[3] > status[1]
+            )
+            assertTrue("按钮应在状态文字右侧（status=${status.toList()} b=${b.toList()}）", b[0] >= status[2])
+        }
+    }
+
+    @Test
+    fun `任何合法宽度下按钮绝不换行`() {
+        val root = inflate()
+        val (minW, minH) = minSizePx()
+        val widths = listOf(minW, minW + 200, 1200, 1600)
+        for (w in widths) {
+            layout(root, w, minH.coerceAtLeast(400))
+            val first = root.findViewById<View>(R.id.float_start)
+            for (id in buttonIds) {
+                val b = root.findViewById<View>(id)
+                assertTrue("宽 $w 下按钮换行（top 不一致）", b.top == first.top && b.bottom == first.bottom)
+                assertTrue("宽 $w 下按钮超出窗口右缘", b.absBox()[2] <= w)
+                assertTrue("宽 $w 下按钮尺寸为 0", b.width > 0 && b.height > 0)
+            }
+        }
+    }
+
+    @Test
+    fun `最小宽度下状态文字被压缩但保持单行可见`() {
+        val root = inflate()
+        val (minW, minH) = minSizePx()
+        val status = statusText(root)
+        status.text = "等待切换到小程序"
+        layout(root, minW, minH)
+        assertTrue("状态文字宽度应大于 0（真机教训：整列消失）", status.width > 0)
+        assertEquals("状态文字必须单行", 1, status.lineCount)
+        // 按钮行完整放下：末位「关闭」右缘不越界
+        val close = root.findViewById<View>(R.id.float_close)
+        assertTrue("最小宽度下按钮行越界 right=${close.absBox()[2]} > $minW", close.absBox()[2] <= minW)
+    }
+
+    @Test
+    fun `最小尺寸下五个按钮完整可见可点`() {
+        val root = inflate()
+        val (minW, minH) = minSizePx()
+        layout(root, minW, minH)
+        val density = context.resources.displayMetrics.density
+        for (id in buttonIds) {
+            val b = root.findViewById<View>(id)
+            assertTrue("按钮尺寸为 0", b.width > 0 && b.height > 0)
+            assertTrue("按钮触控高度过小", b.height >= (28 * density).toInt())
+            val box = b.absBox()
+            assertTrue("按钮超出窗口", box[2] <= minW && box[3] <= minH)
+        }
+    }
+
+    @Test
+    fun `抓手不遮挡顶部按钮行`() {
         val root = inflate()
         val handle = root.findViewById<View>(R.id.float_resize_handle)
-        val buttons = buttonsColumn(root)
-        // 各种尺寸（含最小尺寸）下抓手都不能压住按钮
-        listOf(600 to 400, 900 to 700, 1200 to 1000).forEach { (w, h) ->
+        val buttons = buttonsRow(root)
+        val (minW, minH) = minSizePx()
+        listOf(minW to minH, 900 to 700, 1200 to 1000).forEach { (w, h) ->
             layout(root, w, h)
-            val overlapX = handle.left < buttons.right && handle.right > buttons.left
-            val overlapY = handle.top < buttons.bottom && handle.bottom > buttons.top
+            val hd = handle.absBox()
+            val bt = buttons.absBox()
+            val overlapX = hd[0] < bt[2] && hd[2] > bt[0]
+            val overlapY = hd[1] < bt[3] && hd[3] > bt[1]
             assertTrue(
-                "尺寸 ${w}x$h 下抓手压住按钮列（handle=[${handle.left},${handle.top},${handle.right},${handle.bottom}] " +
-                    "buttons=[${buttons.left},${buttons.top},${buttons.right},${buttons.bottom}]）",
+                "尺寸 ${w}x$h 下抓手压住按钮行（handle=${hd.toList()} buttons=${bt.toList()}）",
                 !(overlapX && overlapY)
             )
         }
     }
 
     @Test
-    fun `最小尺寸下抓手与按钮列仍不重叠`() {
+    fun `统计区整宽且随窗口变宽铺开`() {
         val root = inflate()
-        val handle = root.findViewById<View>(R.id.float_resize_handle)
-        val buttons = buttonsColumn(root)
-        val density = context.resources.displayMetrics.density
-        val minW = (PanelResize.MIN_WIDTH_DP * density).toInt()
-        val minH = (PanelResize.MIN_HEIGHT_DP * density).toInt()
-        layout(root, minW, minH)
-        val overlapX = handle.left < buttons.right && handle.right > buttons.left
-        val overlapY = handle.top < buttons.bottom && handle.bottom > buttons.top
-        assertTrue(
-            "最小尺寸下抓手压住按钮列（handle.top=${handle.top} buttons.bottom=${buttons.bottom}）",
-            !(overlapX && overlapY)
-        )
-        // 按钮列完整可见
-        assertTrue("最小尺寸下按钮列被裁剪", buttons.height <= minH)
-    }
-
-    @Test
-    fun `不同窗口宽度下左列宽度自适应且文本不溢出`() {
-        val root = inflate()
-        val info = infoColumn(root)
-        val buttons = buttonsColumn(root)
-        val content = root.findViewById<View>(R.id.float_content)
         val stats = statsText(root)
-
+        val content = root.findViewById<View>(R.id.float_content)
+        var previous = 0
         listOf(700, 900, 1200).forEach { w ->
             layout(root, w, 800)
-            val gap = (buttons.layoutParams as android.view.ViewGroup.MarginLayoutParams).leftMargin
-            val avail = PanelLayout.infoAvailableWidth(
-                windowWidth = w,
-                paddingLeft = content.paddingLeft,
-                paddingRight = content.paddingRight,
-                buttonsWidth = buttons.width,
-                gap = gap,
-                minInfoWidth = 120
-            )
-            assertEquals("宽度 $w 时左列宽度不符", avail, info.width)
-            assertTrue("宽度 $w 时文本超出左列", stats.right <= info.right + 1)
-        }
-    }
-
-    @Test
-    fun `窗口变宽时左列可用宽度单调变大`() {
-        val root = inflate()
-        val info = infoColumn(root)
-        var previous = 0
-        listOf(600, 800, 1000, 1200).forEach { w ->
-            layout(root, w, 800)
-            assertTrue("宽度 $w 时左列应变宽", info.width > previous)
-            previous = info.width
+            val expected = content.width - content.paddingLeft - content.paddingRight
+            assertEquals("宽度 $w 时统计区应整宽", expected, stats.width)
+            assertTrue("宽度 $w 时统计区应单调变宽", stats.width > previous)
+            previous = stats.width
         }
     }
 
@@ -159,36 +203,27 @@ class FloatingPanelLayoutTest {
     }
 
     @Test
-    fun `窗口变高时统计区可用高度增加`() {
+    fun `窗口变高时提示区吃掉全部新增空间`() {
         val root = inflate()
-        val info = infoColumn(root)
-        layout(root, 900, 600)
-        val shortHeight = info.height
+        val alert = alertBox(root)
+        alert.visibility = View.VISIBLE
+        layout(root, 900, 400)
+        val shortHeight = alert.height
         layout(root, 900, 1400)
-        assertTrue("窗口变高后左列高度应变大", info.height > shortHeight)
-    }
-
-    @Test
-    fun `状态行始终完整可见不被裁剪`() {
-        val root = inflate()
-        val status = statusText(root)
-        status.text = "等待切换到小程序"
-        listOf(400, 700, 1000).forEach { w ->
-            layout(root, w, 600)
-            assertTrue("宽度 $w 时状态行应有文字", status.text.isNotEmpty())
-            assertTrue("宽度 $w 时状态行高度应大于 0", status.height > 0)
-        }
+        assertTrue(
+            "窗口变高后提示区（weight=1）应变高（${shortHeight} → ${alert.height}）",
+            alert.height > shortHeight
+        )
     }
 
     @Test
     fun `提示区在窗口变窄后仍完整承载题干与答案`() {
         val root = inflate()
         val alert = alertBox(root)
-        val inner = root.findViewById<ViewGroup>(R.id.float_alert_inner)
+        val inner = root.findViewById<android.view.ViewGroup>(R.id.float_alert_inner)
         val stem = root.findViewById<TextView>(R.id.float_alert_stem)
         val answer = root.findViewById<TextView>(R.id.float_alert_answer)
 
-        // 模拟异常提示区展开（长题干 + 多选项答案）
         stem.text = "在心肺复苏急救中推荐的每次吹气时间为多少秒"
         answer.text = "1-2秒／成人1-2秒、儿童1-2秒"
         alert.visibility = View.VISIBLE
@@ -197,72 +232,8 @@ class FloatingPanelLayoutTest {
         assertEquals("提示区应可见", View.VISIBLE, alert.visibility)
         assertTrue("题干不应为空", stem.text.isNotEmpty())
         assertTrue("答案不应为空", answer.text.isNotEmpty())
-        // 提示区容器可滚动 → 内容再长也不会被裁掉
         assertTrue("提示区应可滚动（ScrollView 兜底）", alert.isEnabled)
         assertNotNull("提示区内容容器缺失", inner)
-    }
-
-    @Test
-    fun `最小尺寸下按钮列仍完整可见`() {
-        val root = inflate()
-        val buttons = buttonsColumn(root)
-        val density = context.resources.displayMetrics.density
-        val minW = (PanelResize.MIN_WIDTH_DP * density).toInt()
-        val minH = (PanelResize.MIN_HEIGHT_DP * density).toInt()
-        layout(root, minW, minH)
-        // 按钮列 4 个按钮全部在窗口内
-        assertTrue("按钮列应完整可见", buttons.height <= minH)
-        assertTrue("按钮列宽度不应超出窗口", buttons.width <= minW)
-    }
-
-    @Test
-    fun `网格下限尺寸下五个按钮仍完整可见`() {
-        // 持续缩小改造：高度破竖排下限后按钮改排 2×3，网格最小矩形内五个按钮仍全部可点
-        val root = inflate()
-        val buttons = buttonsColumn(root)
-        val density = context.resources.displayMetrics.density
-        val w = (PanelResize.GRID_MIN_WIDTH_DP * density).toInt()
-        val h = (PanelResize.GRID_MIN_HEIGHT_DP * density).toInt()
-        buttons.columnCount = 2   // 模拟 FloatingPanel.applyButtonMode 的档位切换
-        layout(root, w, h)
-        for (id in listOf(
-            R.id.float_start, R.id.float_pause, R.id.float_stop, R.id.float_region, R.id.float_close
-        )) {
-            val b = root.findViewById<View>(id)
-            assertTrue("按钮 $id 尺寸为 0", b.width > 0 && b.height > 0)
-            assertTrue("按钮 $id 超出窗口右缘（right=${b.right} > $w）", b.right <= w)
-            assertTrue("按钮 $id 超出窗口下缘（bottom=${b.bottom} > $h）", b.bottom <= h)
-        }
-        // 2×3：末位「关闭」在第三行，整体仍显著矮于 1×5 竖排（186dp）
-        val start = root.findViewById<View>(R.id.float_start)
-        val close = root.findViewById<View>(R.id.float_close)
-        assertTrue("网格档应比竖排矮", close.bottom - start.top < (186 * density).toInt())
-    }
-
-    @Test
-    fun `竖排档默认 columnCount 为 1 保持原排布`() {
-        val root = inflate()
-        assertEquals("默认应为竖排 1 列", 1, buttonsColumn(root).columnCount)
-    }
-
-    @Test
-    fun `竖排下限宽度下文本列仍有可见宽度`() {
-        // 真机教训回归（2026-11-29）：宽下限曾取 104dp → info 实测宽 0，文字整列消失。
-        // 现在下限 152dp = 文本列保底 48 + 按钮 74 + 间距 20 + 内边距 10。
-        val root = inflate()
-        val info = infoColumn(root)
-        val handle = root.findViewById<View>(R.id.float_resize_handle)
-        val content = root.findViewById<View>(R.id.float_content)
-        val density = context.resources.displayMetrics.density
-        val minW = (PanelResize.MIN_WIDTH_DP * density).toInt()
-        val minH = (PanelResize.MIN_HEIGHT_DP * density).toInt()
-        layout(root, minW, minH)
-        assertTrue("文本列被压没（w=${info.width}）", info.width >= (48 * density).toInt())
-        // 文本列右缘与抓手左缘横向不相交：底部无需整宽条带，抓手也遮不到文字
-        assertTrue("抓手横向压到文本列（info.right=${info.right} handle.left=${handle.left}）",
-            info.right <= handle.left)
-        // 底部整宽 32dp 条带已移除：文本列可用高度 = 窗口高 - 上下内边距（多回收 22dp）
-        assertEquals(minH - content.paddingTop - content.paddingBottom, info.height)
     }
 
     @Test
