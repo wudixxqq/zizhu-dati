@@ -10,6 +10,7 @@ import com.local.quizassist.engine.NodeScreenParser
 import com.local.quizassist.engine.model.FlowDecision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,6 +58,13 @@ class M2EngineTest {
         assertTrue(snap.hasNextButton)
         // 「提交试卷」按钮每页常驻，不等于进入提交页（见 RealPageTest）
         assertFalse(snap.isSubmitScreen)
+    }
+
+    @Test
+    fun `小程序装饰文案不会被解析成题目`() {
+        // Android 17 新机实测：WebView 未暴露题目文本，仅采到胶囊菜单节点 [更多, 关闭]，
+        // 旧逻辑把「更多」当题干（选项=0）返回，导致 OCR 兜底永不触发、主循环空转。
+        assertNull(NodeScreenParser.parse(listOf("更多", "关闭")))
     }
 
     @Test

@@ -55,7 +55,12 @@ class CaptureCoordinator(
         // 1) 节点路径
         val lines = withContext(Dispatchers.Main) { service.collectTextLines() }
         val fromNodes = NodeScreenParser.parse(lines)
-        if (fromNodes != null) {
+        // 退化快照判定：解析"成功"但没有选项且不是提交页——多为 WebView 未暴露题目文本、
+        // 仅采到页面装饰节点被误当题干（Android 17 新机实测：[更多, 关闭] 空转 32 轮，
+        // OCR 兜底被"节点解析成功"挡住从未触发）。此时不能采信，继续走 OCR。
+        val nodeDegenerate = fromNodes != null &&
+            fromNodes.options.isEmpty() && !fromNodes.isSubmitScreen
+        if (fromNodes != null && !nodeDegenerate) {
             if (ocrFallbackCount > 0) {
                 RunLog.i("节点路径恢复（此前 OCR 兜底 $ocrFallbackCount 次）")
                 ocrFallbackCount = 0
@@ -66,7 +71,10 @@ class CaptureCoordinator(
         // 2) OCR 兜底
         // 注意：微信小程序的 WebView 通常**不暴露**无障碍文本节点（实测节点数为 0），
         // 因此 OCR 兜底不是"备选"，而是这类页面的**主路径**。
-        RunLog.i("节点路径未解析出题目（原始文本 ${lines.size} 行），尝试 OCR")
+        RunLog.i(
+            if (nodeDegenerate) "节点快照退化（文本 ${lines.size} 行、选项=0），尝试 OCR"
+            else "节点路径未解析出题目（原始文本 ${lines.size} 行），尝试 OCR"
+        )
         // ScreenCapture 返回的已是软件位图（内部完成 HARDWARE→ARGB_8888 转换与缓存）
         val bitmap = withContext(Dispatchers.Main) { ScreenCapture.captureByAccessibility() }
         if (bitmap == null) {
@@ -82,7 +90,8 @@ class CaptureCoordinator(
                         "或在系统设置中重新开启无障碍服务。"
                 )
             }
-            return null
+            // OCR 不可用时回吐节点快照（可能为退化快照），保持主循环原有停滞保护行为
+            return fromNodes
         }
         screenshotUnavailableLogged = false
 
@@ -325,7 +334,7 @@ class CaptureCoordinator(
         } else {
             RunLog.w("OCR 兜底未解析出题目结构")
         }
-        return snap
+        return snap ?: fromNodes
     }
 
     fun close() = ocr.close()
