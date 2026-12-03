@@ -65,6 +65,12 @@ object DefenseCounters {
     /** 优化项6：选项单字容错（编辑距离≤1 唯一命中）采纳次数 */
     val optionEditRescue = AtomicInteger()
 
+    /** ocr_v1.0 项3：Skip 半帧自愈重采启动 */
+    val skipRetry = AtomicInteger()
+
+    /** ocr_v1.0 项3：Skip 半帧自愈重采后判定变化（解开） */
+    val skipResolved = AtomicInteger()
+
     /** 报告导出用：键 → 计数（顺序即报告输出顺序） */
     fun snapshot(): List<Pair<String, Int>> = listOf(
         "OCR兜底成功" to ocrFallback.get(),
@@ -83,7 +89,9 @@ object DefenseCounters {
         "同形题精确命中进消歧" to exactSameShape.get(),
         "消歧·数字/否定词信号" to disambigKeySignal.get(),
         "零命中选项反查救援" to rescueZeroHit.get(),
-        "选项单字容错命中" to optionEditRescue.get()
+        "选项单字容错命中" to optionEditRescue.get(),
+        "Skip半帧自愈启动" to skipRetry.get(),
+        "Skip半帧自愈解开" to skipResolved.get()
     )
 
     /** 仅供单测：全量清零 */
@@ -93,7 +101,8 @@ object DefenseCounters {
             mergedBoxPause, stolenPause, conflictPause,
             missRetryChar, missRetryConflict, missResolved,
             disambigConsensus, disambigHits, disambigScore,
-            exactSameShape, disambigKeySignal, rescueZeroHit, optionEditRescue
+            exactSameShape, disambigKeySignal, rescueZeroHit, optionEditRescue,
+            skipRetry, skipResolved
         ).forEach { it.set(0) }
     }
 }

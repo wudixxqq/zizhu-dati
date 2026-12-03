@@ -169,6 +169,30 @@ object FlowPolicy {
     fun transientPauseKind(reason: String): String =
         if (reason.startsWith("答案文字命中多个屏幕选项")) "冲突类" else "缺字类"
 
+    /**
+     * ocr_v1.0 优化项3：Skip 半帧自愈——延迟重采间隔（单次，非窗口循环）。
+     * 小程序翻页淡入实测在数百毫秒内完成首行+选项骨架，450ms 足够跨过半帧窗口；
+     * 真未收录的题只多等这一次，保守语义不变。
+     */
+    const val SKIP_RETRY_DELAY_MS = 450L
+
+    /** 题干「已渲染完」的尾部结束符（含全半角括号/问号/冒号/句号/感叹/省略号） */
+    private val stemTerminalChars = "）)？?。．:：!！…"
+
+    /**
+     * 疑似半渲染帧判定（Skip 决策专用，任一特征命中即疑似）：
+     * ① 选项 <2——选项区尚未淡入完成；
+     * ② 题干字数偏短（<14）——首行都未必读全；
+     * ③ 题干末尾无常见结束符——尾部还在渲染（翻页动画从下往上逐段出现）。
+     * 仅用于决定「要不要多等 450ms 重采一次」，不改变任何匹配/决策判定。
+     */
+    fun isHalfRenderedFrame(stem: String, optionCount: Int): Boolean {
+        if (optionCount < 2) return true
+        val s = stem.trim()
+        if (s.length < 14) return true
+        return s.last() !in stemTerminalChars
+    }
+
     /** 翻页结果（纯数据，便于单测与给出准确的暂停原因） */
     enum class TurnOutcome {
         /** 已检测到题目变化 */

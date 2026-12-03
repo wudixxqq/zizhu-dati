@@ -282,6 +282,41 @@ class QuizFlowController(
             }
             if (decision !is FlowDecision.NoQuestion) noQuestionStall.reset()
 
+            // ocr_v1.0 优化项3：Skip 半帧瞬时自愈——小程序翻页淡入动画下，
+            // 首帧可能只渲染出半截题干/选项，下游直接判「题库未收录」→ 误 Skip 暂停。
+            // 疑似半帧（FlowPolicy.isHalfRenderedFrame）时延迟 450ms 重采一次：
+            // 判定变化（命中题库）→ 按新帧无缝继续；仍 Skip 但题干变长 → 用更完整的新帧
+            // 落未收录记录；两帧完全一致 → 正式执行原 Skip 流程（保守语义零放宽）。
+            if (decision is FlowDecision.Skip &&
+                FlowPolicy.isHalfRenderedFrame(snapshot.stem, snapshot.options.size)
+            ) {
+                DefenseCounters.skipRetry.incrementAndGet()
+                RunLog.i(
+                    "Skip 半帧自愈：题干 ${snapshot.stem.length} 字/选项 ${snapshot.options.size} 个" +
+                        "呈未渲染特征，${FlowPolicy.SKIP_RETRY_DELAY_MS}ms 后重采复核"
+                )
+                delay(FlowPolicy.SKIP_RETRY_DELAY_MS)
+                if (isRunning && !isPaused) {
+                    val fresh = runCatching { captureCoordinator?.capture() }.getOrNull()
+                    if (fresh != null) {
+                        val d2 = decider.decide(fresh)
+                        if (d2 !is FlowDecision.Skip) {
+                            DefenseCounters.skipResolved.incrementAndGet()
+                            RunLog.i(
+                                "Skip 半帧自愈解开：重采后判定变为 ${d2::class.simpleName}" +
+                                    "（题干 ${fresh.stem.length} 字/选项=${fresh.options.size}），按新帧处理"
+                            )
+                            snapshot = fresh
+                            decision = d2
+                        } else if (fresh.stem != snapshot.stem || fresh.options.size != snapshot.options.size) {
+                            RunLog.i("Skip 复核仍未收录，题干已更新（${fresh.stem.length} 字），以新帧记录未收录")
+                            snapshot = fresh
+                            decision = d2
+                        }
+                    }
+                }
+            }
+
             // 决策一出立即填充答案预览（CLICK=答案 / SKIP=未收录 / Pause=待人工 / NoQuestion=识别中）
             listener?.onProgress(stats, snapshot.stem, AnswerPreview.from(decision))
 
