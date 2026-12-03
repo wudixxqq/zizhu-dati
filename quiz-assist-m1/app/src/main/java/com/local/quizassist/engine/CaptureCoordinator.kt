@@ -6,8 +6,10 @@ import com.local.quizassist.engine.model.ScreenSnapshot
 import com.local.quizassist.ocr.OcrRecognizer
 import com.local.quizassist.ocr.ScreenCapture
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
@@ -102,11 +104,11 @@ class CaptureCoordinator(
         screenshotUnavailableLogged = false
 
         // 调试：把 OCR 实际拿到的位图落盘（每次覆盖），供 adb run-as 拉取比对。
-        runCatching {
-            java.io.File(service.filesDir, "debug_capture.png").outputStream().use { out ->
-                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-            }
-        }
+        // ocr_v1.0 优化项5.3：PNG(100) 全屏编码同步耗时 30~80ms，压在采集热路径上
+        // 直接拖慢翻页响应——改为「同步浅拷贝（毫秒级 memcpy）+ IO 协程异步编码」。
+        // 必须拷贝：位图所有权在 ScreenCapture 缓存（新帧到达即 recycle 旧帧），
+        // 异步线程直接压缩原图会撞上 recycle。文件名与路径保持不变，取证流程零改动。
+        debugDumpFrame(bitmap)
 
         // OCR 识别加超时保护：引擎异常时不能把主循环卡死
         var roiHit = false
@@ -358,5 +360,43 @@ class CaptureCoordinator(
         return snap ?: fromNodes
     }
 
-    fun close() = ocr.close()
+    /**
+     * ocr_v1.0 优化项5.3：调试帧异步落盘。
+     * 采集线程只做 copy（memcpy，毫秒级）；PNG 编码在 IO 协程完成。
+     * 上一帧还在编码时直接跳过本帧（帧循环 1~2s，编码 30~80ms，实际几乎不重叠），
+     * 保证任何时刻至多一个写盘任务与一份拷贝驻留。
+     */
+    private val debugScope = kotlinx.coroutines.CoroutineScope(
+        Dispatchers.IO + kotlinx.coroutines.SupervisorJob()
+    )
+    private val debugDumpInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun debugDumpFrame(bitmap: android.graphics.Bitmap) {
+        if (!debugDumpInFlight.compareAndSet(false, true)) return
+        val copy = runCatching {
+            bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+        }.getOrNull()
+        if (copy == null) {
+            debugDumpInFlight.set(false)
+            return
+        }
+        val file = java.io.File(service.filesDir, "debug_capture.png")
+        debugScope.launch {
+            try {
+                runCatching {
+                    file.outputStream().use { out ->
+                        copy.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                }
+            } finally {
+                runCatching { copy.recycle() }
+                debugDumpInFlight.set(false)
+            }
+        }
+    }
+
+    fun close() {
+        debugScope.cancel()
+        ocr.close()
+    }
 }
