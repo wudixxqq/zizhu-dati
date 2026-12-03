@@ -168,7 +168,10 @@ class PaddleOcrEngine(
     suspend fun recognizeOptionsPixels(
         argb: IntArray, w: Int, h: Int, yTop: Int, yBottom: Int
     ): List<OcrScreenParser.OcrLine> = withContext(Dispatchers.Default) {
-        val roi = PpOcrCore.cropUpscale2x(argb, w, h, yTop, yBottom) ?: return@withContext emptyList()
+        // ocr_v1.0 项5.1：双线性插值（夹具 A/B 实锤：q28 帧找回最近邻完全漏检的「二」选项框，
+        // q41 帧 +2 框，q7/q87 均分持平或更高；RoiUpscaleAbTest 数据驱动切换）
+        val roi = PpOcrCore.cropUpscale2x(argb, w, h, yTop, yBottom, bilinear = true)
+            ?: return@withContext emptyList()
         val boxes = try {
             synchronized(lock) {
                 ensureInit()

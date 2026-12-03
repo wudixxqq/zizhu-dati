@@ -293,9 +293,12 @@ object OcrScreenParser {
         var pendingUnknownLabel = false
         /** 独立字母块（如「B.」）的坐标，用于正文缺失时保留空槽位 */
         var pendingCenter: Point? = null
-        /** 最近加入的选项下标与首行 y：选项文字过长会折行，续行需要并回去 */
-        var lastOptionIdx: Int? = null
-        var lastOptionY: Int? = null
+        /**
+         * 每个选项当前的底部 y（续行合并后下移）：选项文字过长会折行，续行需要并回去。
+         * ocr_v1.0 项4.1：由「单一最近选项跟踪器」升级为按选项下标记账——
+         * 双列并排选项时右列不再覆盖左列状态，左列折行续行不会被错拼到右列末尾。
+         */
+        val optBottom = HashMap<Int, Int>()
 
         /**
          * 把「只有字母、没等到正文」的槽位落库（正文为空）。
@@ -352,8 +355,7 @@ object OcrScreenParser {
                 && text !in typeLabels.keys
                 && parseOption(text) == null && text !in yesTokens && text !in noTokens) {
                 options += ScreenOption(options.size, text, pendingLabel, text, line.center)
-                lastOptionIdx = options.lastIndex
-                lastOptionY = line.center.y
+                optBottom[options.lastIndex] = line.center.y
                 pendingLabel = null
                 continue
             }
@@ -365,8 +367,7 @@ object OcrScreenParser {
                 && text !in typeLabels.keys && letterless.groupValues[1].length >= 2) {
                 val body = letterless.groupValues[1].trim()
                 options += ScreenOption(options.size, body, pendingLabel, text, line.center)
-                lastOptionIdx = options.lastIndex
-                lastOptionY = line.center.y
+                optBottom[options.lastIndex] = line.center.y
                 pendingLabel = null
                 continue
             }
@@ -393,8 +394,7 @@ object OcrScreenParser {
                 // 新选项带自己的字母且与待定字母不同 → 待定字母的正文确实缺失，保留空槽位
                 if (pendingLabel != null && label != null && label != pendingLabel) materializePending()
                 options += ScreenOption(options.size, text2, label ?: pendingLabel, text, line.center)
-                lastOptionIdx = options.lastIndex
-                lastOptionY = line.center.y
+                optBottom[options.lastIndex] = line.center.y
                 pendingLabel = null
                 pendingCenter = null
                 continue
@@ -403,8 +403,7 @@ object OcrScreenParser {
             // 3) 判断题按钮
             if (text in yesTokens || text in noTokens) {
                 options += ScreenOption(options.size, text, pendingLabel, text, line.center)
-                lastOptionIdx = options.lastIndex
-                lastOptionY = line.center.y
+                optBottom[options.lastIndex] = line.center.y
                 pendingLabel = null
                 continue
             }
@@ -415,23 +414,32 @@ object OcrScreenParser {
                 continue
             }
 
-            // 4.5) 选项正文折行的续行：紧贴上一个选项下方（40~160px）、无字母的裸文字
+            // 4.5) 选项正文折行的续行：紧贴某个选项下方（1.0..4.0×medianH）、无字母的裸文字
             // 真机实测：长选项会折成两行（「…按照」+「0.2%提取」），
             // 续行丢了会让选项文字不完整，导致题库答案匹配不上。
-            val prevIdx = lastOptionIdx
-            val prevY = lastOptionY
-            if (prevIdx != null && prevY != null && text.length >= 2
-                && !isNav(text) && !isChrome(text) && text !in typeLabels.keys
-            ) {
-                val dy = line.center.y - prevY
-                // ocr_v1.0 项2：选项折行间距相对行高化（1.0..4.0×medianH，40 时即原 40..160px）
-                if (dy in medianH..(4 * medianH)) {
-                    val prev = options[prevIdx]
-                    options[prevIdx] = prev.copy(
+            // ocr_v1.0 项4.1：改为扫描全部选项取最近邻（竖向间距优先、并列取水平 x 最近）——
+            // 双列并排版式下右列不再吞掉左列的折行续行；单列时最近即最后选项，行为与旧版一致。
+            if (text.length >= 2 && !isNav(text) && !isChrome(text) && text !in typeLabels.keys) {
+                var bestIdx = -1
+                var bestDy = Int.MAX_VALUE
+                var bestDx = Int.MAX_VALUE
+                for (i in options.indices) {
+                    val c = options[i].center ?: continue
+                    val bottom = optBottom[i] ?: c.y
+                    val dy = line.center.y - bottom
+                    if (dy < medianH || dy > 4 * medianH) continue
+                    val dx = kotlin.math.abs(c.x - line.center.x)
+                    if (dy < bestDy || (dy == bestDy && dx < bestDx)) {
+                        bestIdx = i; bestDy = dy; bestDx = dx
+                    }
+                }
+                if (bestIdx >= 0) {
+                    val prev = options[bestIdx]
+                    options[bestIdx] = prev.copy(
                         text = (prev.text + text).trim(),
                         nodeText = (prev.nodeText + text)
                     )
-                    lastOptionY = line.center.y
+                    optBottom[bestIdx] = line.center.y
                     continue
                 }
             }
