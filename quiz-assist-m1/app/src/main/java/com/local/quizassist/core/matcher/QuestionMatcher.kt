@@ -43,7 +43,14 @@ class QuestionMatcher(
         questions.map { TextNormalizer.normalize(it.stem) to it }
             .filter { it.first.isNotEmpty() }
 
-    private val exactIndex: Map<String, Question> = indexed.toMap()
+    /**
+     * 优化项4（docs 题干匹配 v3.0）：同形多题列表而非单值覆盖。
+     * 归一化剥离全部标点后，仅靠标点区分的题目会得到相同 key——旧实现 `toMap()`
+     * 让后者静默覆盖前者，屏幕上出现的恰是被覆盖那道时必然卡 Pause。
+     * 现在 size>1 时走 ambiguous → 交 MatchDecider 消歧三通道，由屏幕选项选出唯一解。
+     */
+    private val exactIndex: Map<String, List<Question>> =
+        indexed.groupBy(keySelector = { it.first }, valueTransform = { it.second })
 
     /** 对给定题干打分，返回三个通道的候选（均按分数降序） */
     private fun score(normalized: String, pool: List<Pair<String, Question>> = indexed): Scores {
@@ -85,7 +92,13 @@ class QuestionMatcher(
     fun match(ocrStem: String, preferType: com.local.quizassist.core.model.QuestionType? = null): MatchResult? {
         val n = TextNormalizer.normalize(ocrStem)
         if (n.isEmpty()) return null
-        exactIndex[n]?.let { return MatchResult(it, 1.0, byExact = true) }
+        exactIndex[n]?.let { sameShape ->
+            // 同形多题：不猜——标记 ambiguous 交给消歧三通道（屏幕选项是强过滤条件）
+            if (sameShape.size > 1) {
+                return MatchResult(sameShape.first(), 1.0, byExact = true, ambiguous = true)
+            }
+            return MatchResult(sameShape.first(), 1.0, byExact = true)
+        }
 
         if (preferType != null) {
             val sameType = indexed.filter { it.second.type == preferType }
@@ -133,7 +146,8 @@ class QuestionMatcher(
     ): List<MatchResult> {
         val n = TextNormalizer.normalize(ocrStem)
         if (n.isEmpty()) return emptyList()
-        exactIndex[n]?.let { return listOf(MatchResult(it, 1.0, byExact = true)) }
+        // 同形多题全部进候选池（优化项4）：消歧三通道靠屏幕选项区分它们
+        exactIndex[n]?.let { list -> return list.map { MatchResult(it, 1.0, byExact = true) } }
 
         val pool = if (preferType != null) {
             indexed.filter { it.second.type == preferType }.ifEmpty { indexed }

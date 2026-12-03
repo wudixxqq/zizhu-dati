@@ -53,6 +53,18 @@ object DefenseCounters {
     /** 消歧通道：题干得分差 */
     val disambigScore = AtomicInteger()
 
+    /** 优化项4：精确通道命中同形多题（进入消歧三通道） */
+    val exactSameShape = AtomicInteger()
+
+    /** 优化项5：closeRace 数字/否定词关键信号消歧采纳 */
+    val disambigKeySignal = AtomicInteger()
+
+    /** 优化项3：题干零命中时选项反查救援成功 */
+    val rescueZeroHit = AtomicInteger()
+
+    /** 优化项6：选项单字容错（编辑距离≤1 唯一命中）采纳次数 */
+    val optionEditRescue = AtomicInteger()
+
     /** 报告导出用：键 → 计数（顺序即报告输出顺序） */
     fun snapshot(): List<Pair<String, Int>> = listOf(
         "OCR兜底成功" to ocrFallback.get(),
@@ -67,7 +79,11 @@ object DefenseCounters {
         "自愈重采成功解开" to missResolved.get(),
         "消歧·答案共识" to disambigConsensus.get(),
         "消歧·命中数唯一" to disambigHits.get(),
-        "消歧·题干得分差" to disambigScore.get()
+        "消歧·题干得分差" to disambigScore.get(),
+        "同形题精确命中进消歧" to exactSameShape.get(),
+        "消歧·数字/否定词信号" to disambigKeySignal.get(),
+        "零命中选项反查救援" to rescueZeroHit.get(),
+        "选项单字容错命中" to optionEditRescue.get()
     )
 
     /** 仅供单测：全量清零 */
@@ -76,7 +92,8 @@ object DefenseCounters {
             ocrFallback, roiRestored, rowBandRestored, navBandRestored,
             mergedBoxPause, stolenPause, conflictPause,
             missRetryChar, missRetryConflict, missResolved,
-            disambigConsensus, disambigHits, disambigScore
+            disambigConsensus, disambigHits, disambigScore,
+            exactSameShape, disambigKeySignal, rescueZeroHit, optionEditRescue
         ).forEach { it.set(0) }
     }
 }

@@ -30,6 +30,10 @@ class MatchDecider(private val matcher: QuestionMatcher) {
 
         // 命中多道难以区分的题目
         var question = if (match.ambiguous) {
+            if (match.byExact) {
+                RunLog.i("同形题消歧：精确通道命中 ${match.question.stem.take(20)} 的同形多题，按屏幕选项消歧")
+                DefenseCounters.exactSameShape.incrementAndGet()
+            }
             // 消歧时取**全量**候选（首行相同的一批题覆盖率都是 1.00，正题可能排在很后面，
             // 真机实测同首行可达数十道）；屏幕选项是强过滤条件，全量过滤不会误判。
             // 展示给用户时仍只列前 3 条。
