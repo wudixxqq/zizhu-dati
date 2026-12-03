@@ -51,7 +51,7 @@ class QuizFlowController(
 
     interface Listener {
         fun onState(state: FlowState) {}
-        fun onProgress(stats: QuizStats, currentStem: String) {}
+        fun onProgress(stats: QuizStats, currentStem: String, answer: String) {}
         fun onPause(reason: String) {}
         /** 异常提示（声音+悬浮窗提示区）：题干已识别但答案无法确认/交互异常时回调 */
         fun onAlert(stem: String, answers: List<String>, letters: String, reason: String) {}
@@ -88,6 +88,8 @@ class QuizFlowController(
         isRunning = true
         isPaused = false
         stats.reset()
+        // 任务启动复位节点路径熔断：恢复「节点优先 + OCR 兜底」初始策略
+        captureCoordinator?.resetNodePathState()
         job = scope.launch(Dispatchers.Default) {
             try {
                 runLoop(service)
@@ -155,6 +157,12 @@ class QuizFlowController(
         var loopCount = 0
         var lastForeground: String? = null
         var seenResumeToken = resumeToken.get()
+        // ocr_v1.0 项1：顶部动态锚点——首题有效点击后锁定题干顶部 y，
+        // 后续帧屏蔽锚点之上的状态栏/标题栏噪声框（缓冲与放行回退在解析器内）。
+        // 安全阀：start 重建循环即清空；手动识别区域/小窗模式变更 → 清空重学。
+        var learnedStemTopY: Int? = null
+        var lastRegionKey = ""
+        var lastFreeform = false
 
         while (currentCoroutineContext().isActive && isRunning) {
             if (isPaused) {
@@ -168,6 +176,24 @@ class QuizFlowController(
                 lastSnapshot = null
             }
             loopCount++
+
+            // ocr_v1.0 项1 安全阀③：手动识别区域或小窗/分屏模式变更 → 锚点作废重学
+            val regionKey = "${RecognitionRegion.mode}:${RecognitionRegion.rect}"
+            if (regionKey != lastRegionKey) {
+                if (lastRegionKey.isNotEmpty() && learnedStemTopY != null) {
+                    RunLog.i("识别区域变更，顶部锚点作废重学")
+                    learnedStemTopY = null
+                }
+                lastRegionKey = regionKey
+            }
+            val freeform = captureCoordinator?.freeformSuspected == true
+            if (freeform != lastFreeform) {
+                lastFreeform = freeform
+                if (learnedStemTopY != null) {
+                    RunLog.i("窗口模式变更，顶部锚点作废重学")
+                    learnedStemTopY = null
+                }
+            }
 
             // ---- 前台校验：只在小程序页面答题，避免误点自己 App 界面 ----
             val fg = withContext(Dispatchers.Main) { service.foregroundPackage() }
@@ -190,7 +216,7 @@ class QuizFlowController(
             // ---- CAPTURE：采集当前屏幕（节点优先，失败回退 OCR）----
             setState(FlowState.CAPTURING)
             val captured = try {
-                captureCoordinator?.capture()
+                captureCoordinator?.capture(learnedStemTopY)
                     ?: NodeScreenParser.parse(withContext(Dispatchers.Main) { service.collectTextLines() })
                     ?: captureFallback()
             } catch (t: Throwable) {
@@ -209,8 +235,24 @@ class QuizFlowController(
                 continue
             }
             var snapshot: ScreenSnapshot = captured
+            // ocr_v1.0 项1 安全阀②：题干顶部出现在锚点线上方（页面上滑/锚点误学）
+            // → 屏蔽线切到了真题干，锚点作废重学（本帧解析器已放行全框，不丢题）
+            val anchor = learnedStemTopY
+            val sty = snapshot.stemTopY
+            if (anchor != null && sty != null && sty < anchor - 60) {
+                RunLog.i("顶部锚点重置：题干顶部 y=$sty 高于锚点线 $anchor，作废重学")
+                learnedStemTopY = null
+            }
 
             RunLog.i("第 $loopCount 轮：题干=${snapshot.stem.take(28)} | 选项=${snapshot.options.size} | 类型=${snapshot.type}")
+            // 诊断升级 P3：报告第 11 节数据源——记录本轮实际采集来源与解析结果
+            DiagnosticsSnapshot.update(
+                snapshot,
+                captureCoordinator?.lastSource ?: if (captureCoordinator == null) "仅节点" else ""
+            )
+            // 答案预览实时化：本轮快照到手 → 先清掉上一题答案（旧答案比无答案更具误导性），
+            // 决策产出后立即填充（见下方 when 之前的 onProgress）
+            listener?.onProgress(stats, snapshot.stem, AnswerPreview.PENDING)
 
             // ---- MIUI 小窗/分屏：点击会错位（实测点 B 选了 A），必须暂停一切点击 ----
             if (captureCoordinator?.freeformSuspected == true) {
@@ -242,30 +284,75 @@ class QuizFlowController(
             setState(FlowState.MATCHING)
             var decision = decider.decide(snapshot)
 
-            // 渲染时序自愈（真机 q7 数字6漏找 2026-11-29 10:25）：小程序翻页题干先渲染、
-            // 选项区异步淡入（实测滞后 ~5s）。「屏幕未找到答案文字」大概率是读到了残缺选项集，
-            // 直接 PAUSE 属误报——窗口内重采同题新帧重判，补齐渲染后自然命中；仍缺才暂停。
+            // 渲染时序自愈（真机 q7 数字6漏找 2026-11-29 10:25；q93 冲突类 2026-12-02 扩展）：
+            // 小程序翻页题干先渲染、选项区异步淡入（实测滞后 ~5s）。「屏幕未找到答案文字」
+            // 「题干命中歧义」「答案文字命中多个屏幕选项（冲突）」大概率是读到了残缺帧——
+            // 直接 PAUSE 属误报，窗口内重采同题新帧重判，补齐渲染后自然命中；仍异常才暂停。
+            // 白名单见 FlowPolicy.isTransientRenderPause（其余 Pause 一律不重采）。
             var missRetry = 0
             while (decision is FlowDecision.Pause &&
-                (decision.reason.startsWith("屏幕未找到答案文字") ||
-                    decision.reason.startsWith("题干命中")) &&
+                FlowPolicy.isTransientRenderPause(decision.reason) &&
                 missRetry < FlowPolicy.ANSWER_MISS_RETRY_TIMES
             ) {
                 missRetry++
+                if (missRetry == 1) {
+                    val kind = FlowPolicy.transientPauseKind(decision.reason)
+                    if (kind == "冲突类") DefenseCounters.missRetryConflict.incrementAndGet()
+                    else DefenseCounters.missRetryChar.incrementAndGet()
+                    RunLog.i("渲染时序自愈启动（$kind）：${decision.reason.take(30)}")
+                }
                 delay(FlowPolicy.ANSWER_MISS_RETRY_INTERVAL_MS)
                 if (!isRunning || isPaused) break
-                val fresh = runCatching { captureCoordinator?.capture() }.getOrNull() ?: break
+                val fresh = runCatching { captureCoordinator?.capture(learnedStemTopY) }.getOrNull() ?: break
                 if (fresh.stem != snapshot.stem) break   // 题目变了就不再按旧题重试
                 decision = decider.decide(fresh)
                 val stillTransient = decision is FlowDecision.Pause &&
-                    (decision.reason.startsWith("屏幕未找到答案文字") ||
-                        decision.reason.startsWith("题干命中"))
+                    FlowPolicy.isTransientRenderPause(decision.reason)
                 if (!stillTransient) {
+                    DefenseCounters.missResolved.incrementAndGet()
                     RunLog.i("渲染时序自愈：第 $missRetry 次重采（选项=${fresh.options.size}）后判定已变化，按新帧处理")
                     snapshot = fresh
                 }
             }
             if (decision !is FlowDecision.NoQuestion) noQuestionStall.reset()
+
+            // ocr_v1.0 优化项3：Skip 半帧瞬时自愈——小程序翻页淡入动画下，
+            // 首帧可能只渲染出半截题干/选项，下游直接判「题库未收录」→ 误 Skip 暂停。
+            // 疑似半帧（FlowPolicy.isHalfRenderedFrame）时延迟 450ms 重采一次：
+            // 判定变化（命中题库）→ 按新帧无缝继续；仍 Skip 但题干变长 → 用更完整的新帧
+            // 落未收录记录；两帧完全一致 → 正式执行原 Skip 流程（保守语义零放宽）。
+            if (decision is FlowDecision.Skip &&
+                FlowPolicy.isHalfRenderedFrame(snapshot.stem, snapshot.options.size)
+            ) {
+                DefenseCounters.skipRetry.incrementAndGet()
+                RunLog.i(
+                    "Skip 半帧自愈：题干 ${snapshot.stem.length} 字/选项 ${snapshot.options.size} 个" +
+                        "呈未渲染特征，${FlowPolicy.SKIP_RETRY_DELAY_MS}ms 后重采复核"
+                )
+                delay(FlowPolicy.SKIP_RETRY_DELAY_MS)
+                if (isRunning && !isPaused) {
+                    val fresh = runCatching { captureCoordinator?.capture(learnedStemTopY) }.getOrNull()
+                    if (fresh != null) {
+                        val d2 = decider.decide(fresh)
+                        if (d2 !is FlowDecision.Skip) {
+                            DefenseCounters.skipResolved.incrementAndGet()
+                            RunLog.i(
+                                "Skip 半帧自愈解开：重采后判定变为 ${d2::class.simpleName}" +
+                                    "（题干 ${fresh.stem.length} 字/选项=${fresh.options.size}），按新帧处理"
+                            )
+                            snapshot = fresh
+                            decision = d2
+                        } else if (fresh.stem != snapshot.stem || fresh.options.size != snapshot.options.size) {
+                            RunLog.i("Skip 复核仍未收录，题干已更新（${fresh.stem.length} 字），以新帧记录未收录")
+                            snapshot = fresh
+                            decision = d2
+                        }
+                    }
+                }
+            }
+
+            // 决策一出立即填充答案预览（CLICK=答案 / SKIP=未收录 / Pause=待人工 / NoQuestion=识别中）
+            listener?.onProgress(stats, snapshot.stem, AnswerPreview.from(decision))
 
             when (decision) {
                 is FlowDecision.Click -> {
@@ -283,6 +370,12 @@ class QuizFlowController(
                         stats.answered++
                         failCounter.recordSuccess()
                         RunLog.i("答案已确认选中（${outcome.detail}），允许翻页")
+                        // ocr_v1.0 项1：首次「有效命中题库且完成点击」的帧才锁锚点
+                        // （防首题半帧定锚——半帧的题干顶部可能偏高）
+                        if (learnedStemTopY == null && snapshot.stemTopY != null) {
+                            learnedStemTopY = snapshot.stemTopY
+                            RunLog.i("顶部锚点已学习：stemTopY=${snapshot.stemTopY}（后续帧屏蔽其上方状态栏/标题栏噪声）")
+                        }
                     } else {
                         stats.ambiguous++
                         failCounter.recordFail()
@@ -357,16 +450,18 @@ class QuizFlowController(
                         )
                     }
                     // P2：NoQuestion 也要刷新面板统计（旧逻辑 continue 跳过 onProgress → 面板数字冻结）
-                    listener?.onProgress(stats, snapshot.stem)
+                    listener?.onProgress(stats, snapshot.stem, AnswerPreview.PENDING)
                     delay(FlowPolicy.LOOP_TICK_MS)
                     continue
                 }
             }
 
-            listener?.onProgress(stats, snapshot.stem)
+            listener?.onProgress(stats, snapshot.stem, AnswerPreview.from(decision))
 
             // ---- TURN：只有答案已确认选中才会到这里 ----
             setState(FlowState.TURNING)
+            // 翻页派发 → 屏幕随时换新题，答案预览立即回到「识别中」（绝不带旧值进新页）
+            listener?.onProgress(stats, snapshot.stem, AnswerPreview.PENDING)
             val outcome = turnPage(service, snapshot, lastStem)
             lastStem = ""
             when (outcome) {
@@ -577,7 +672,21 @@ class QuizFlowController(
                 }
             }
             if (ocrCenter == null) {
-                RunLog.w("${FlowPolicy.NAV_WAIT_TIMEOUT_MS}ms 内未获得稳定「下一题」坐标（ROI 兜底也已尝试）")
+                // N76 22:13 实锤的时序死锁：单帧全屏 OCR 实测 ≈1.1s，1500ms 窗口内最多
+                // 采到 1 帧——「相邻两帧一致」永远不可达，即便重采帧坐标完全正确
+                // （现场帧离线复现 parse 输出 (845,1240)）也被判 BUTTON_NOT_FOUND 连续暂停。
+                // 兜底：窗口到期时只要末帧有坐标就直接采纳。安全性：循环内已做
+                // pageTurned 校验（题干一致才走到这里，排除转场中间帧），且点歪仍有
+                // 轮询观察+重试兜底，不会错点。
+                if (last != null) {
+                    ocrCenter = last
+                    RunLog.i(
+                        "翻页兜底：窗口内仅一帧拿到坐标（OCR 单帧≈1.1s < 两帧稳定窗口），" +
+                            "题干未变直接采纳 (${last.x},${last.y})"
+                    )
+                } else {
+                    RunLog.w("${FlowPolicy.NAV_WAIT_TIMEOUT_MS}ms 内未获得稳定「下一题」坐标（ROI 兜底也已尝试）")
+                }
             }
         }
 
@@ -632,9 +741,9 @@ class QuizFlowController(
         else FlowPolicy.TurnOutcome.BUTTON_NOT_FOUND
     }
 
-    /** 重新采集当前题目（节点优先，OCR 兜底） */
+    /** 重新采集当前题目（节点优先，OCR 兜底）；选中校验/翻页复核用，不做顶部屏蔽 */
     private suspend fun recapture(service: QuizAccessibilityService): ScreenSnapshot? = try {
-        captureCoordinator?.capture()
+        captureCoordinator?.capture(null)
             ?: NodeScreenParser.parse(withContext(Dispatchers.Main) { service.collectTextLines() })
     } catch (ce: kotlinx.coroutines.CancellationException) {
         // 真取消由上游判定（capture 内超时已转 null），此处透传不误记 E

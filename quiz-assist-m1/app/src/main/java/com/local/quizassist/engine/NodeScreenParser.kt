@@ -168,6 +168,9 @@ object NodeScreenParser {
         if (typeLabels.keys.any { l == it }) return true
         if (l == "在线练习") return true
         if (l in setOf("总题目", "已完成", "未完成")) return true
+        // 微信小程序胶囊菜单/顶栏装饰文案（Android 17 新机实测：WebView 未暴露题目文本，
+        // 仅采到 [更多, 关闭] 两个节点，「更多」被误当题干导致 OCR 兜底永不触发）
+        if (l in setOf("更多", "关闭")) return true
         return false
     }
 

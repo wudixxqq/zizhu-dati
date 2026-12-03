@@ -31,7 +31,13 @@ data class ScreenSnapshot(
      * 「下一题」按钮的坐标（M3 OCR 路径用；节点路径为 null）。
      * 微信小程序的 WebView 不暴露节点，按钮只能靠 OCR 坐标点击。
      */
-    val nextButtonCenter: Point? = null
+    val nextButtonCenter: Point? = null,
+    /**
+     * ocr_v1.0 优化项1：题干首行检测框的顶部 y（全屏坐标）。
+     * OCR 路径由解析器选定题干行时填充；节点路径无坐标为 null。
+     * 主循环据此学习「顶部动态锚点」——后续帧屏蔽锚点之上的状态栏/标题栏噪声框。
+     */
+    val stemTopY: Int? = null
 ) {
     /** 剥离字母后的纯选项文字，供 ScreenOptionMatcher 消费 */
     val optionTexts: List<String> get() = options.map { it.text }

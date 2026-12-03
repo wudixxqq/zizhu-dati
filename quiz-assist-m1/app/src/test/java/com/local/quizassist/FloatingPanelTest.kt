@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.local.quizassist.engine.model.FlowState
 import com.local.quizassist.engine.model.QuizStats
 import com.local.quizassist.ui.FloatingPanel
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,11 +39,13 @@ class FloatingPanelTest {
         var resumes = 0
         var stops = 0
         var regionToggles = 0
+        var closes = 0
         override fun onStart() { starts++ }
         override fun onPause() { pauses++ }
         override fun onResume() { resumes++ }
         override fun onStop() { stops++ }
         override fun onRegionToggle() { regionToggles++ }
+        override fun onClose() { closes++ }
     }
 
     /** 取悬浮窗根视图（Robolectric 的 WindowManager shadow 记录了已添加的视图） */
@@ -98,12 +101,87 @@ class FloatingPanelTest {
     }
 
     @Test
+    fun `关闭按钮点击触发 onClose 回调`() {
+        val cb = RecordingCallbacks()
+        val panel = FloatingPanel(context, cb)
+        panel.show()
+        val close = panelRoot()!!.findViewById<TextView>(R.id.float_close)
+        close.performClick()
+        org.junit.Assert.assertEquals("点「关闭」应恰好触发一次 onClose", 1, cb.closes)
+        panel.hide()
+    }
+
+    @Test
     fun `区域按钮三态文案随模式切换不抛异常`() {
         val panel = FloatingPanel(context, RecordingCallbacks())
         panel.show()
         panel.updateRegionMode(com.local.quizassist.engine.RecognitionRegion.Mode.OFF)
         panel.updateRegionMode(com.local.quizassist.engine.RecognitionRegion.Mode.EDIT)
         panel.updateRegionMode(com.local.quizassist.engine.RecognitionRegion.Mode.LOCK)
+        panel.hide()
+    }
+
+    @Test
+    fun `运行态答案预览段为绿色且只覆盖答案段`() {
+        val panel = FloatingPanel(context, RecordingCallbacks())
+        panel.show()
+        panel.updateStatsWithAnswer(QuizStats(total = 5, answered = 3), "题干预览文字", "A/B/C/D")
+        ShadowLooper.idleMainLooper()
+        val stats = panelRoot()!!.findViewById<TextView>(R.id.float_stats)
+        val text = stats.text
+        // TextView 默认 BufferType.NORMAL 会把传入的 SpannableString 拷成 Spanned 缓冲——断言按接口取
+        assertTrue("应为 Spanned 以局部分色", text is android.text.Spanned)
+        val spans = (text as android.text.Spanned).getSpans(
+            0, text.length, android.text.style.ForegroundColorSpan::class.java
+        )
+        assertEquals("答案段应恰好一个着色 Span", 1, spans.size)
+        val span = spans[0]
+        assertEquals(
+            "着色范围必须正好是「答案：…」段",
+            "答案：A/B/C/D",
+            text.subSequence(text.getSpanStart(span), text.getSpanEnd(span)).toString()
+        )
+        assertEquals("绿色 #7CD97C", 0xFF7CD97C.toInt(), span.foregroundColor)
+        // 题干段不在着色范围内（保持原色）
+        assertTrue("题干预览不应被着色", text.toString().indexOf("题干预览文字") < text.getSpanStart(span))
+        panel.hide()
+    }
+
+    @Test
+    fun `按钮状态高亮随 FlowState 切换且互不残留`() {
+        val panel = FloatingPanel(context, RecordingCallbacks())
+        panel.show()
+        val root = panelRoot()!!
+        val start = root.findViewById<TextView>(R.id.float_start)
+        val pause = root.findViewById<TextView>(R.id.float_pause)
+        val stop = root.findViewById<TextView>(R.id.float_stop)
+
+        fun tint(v: TextView) = v.backgroundTintList?.defaultColor
+
+        // 运行态 → 开始绿，其余还原默认
+        panel.updateState(FlowState.CAPTURING)
+        ShadowLooper.idleMainLooper()
+        assertEquals(FloatingPanel.TINT_RUNNING.defaultColor, tint(start))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_PAUSED.defaultColor, tint(pause))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_STOPPED.defaultColor, tint(stop))
+
+        // 暂停态 → 暂停黄，开始色撤销（不残留）
+        panel.updateState(FlowState.PAUSED)
+        ShadowLooper.idleMainLooper()
+        assertEquals(FloatingPanel.TINT_PAUSED.defaultColor, tint(pause))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_RUNNING.defaultColor, tint(start))
+
+        // 停止态 → 停止红，暂停黄撤销
+        panel.updateState(FlowState.STOPPED)
+        ShadowLooper.idleMainLooper()
+        assertEquals(FloatingPanel.TINT_STOPPED.defaultColor, tint(stop))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_PAUSED.defaultColor, tint(pause))
+
+        // 回到运行态 → 开始绿，停止红撤销（无样式冲突）
+        panel.updateState(FlowState.CLICKING)
+        ShadowLooper.idleMainLooper()
+        assertEquals(FloatingPanel.TINT_RUNNING.defaultColor, tint(start))
+        org.junit.Assert.assertNotEquals(FloatingPanel.TINT_STOPPED.defaultColor, tint(stop))
         panel.hide()
     }
 
@@ -123,12 +201,12 @@ class FloatingPanelTest {
         val beforeH = lp.height
         assertTrue("初始宽度应为显式像素值", beforeW > 0)
 
-        // MotionEvent.obtain(downTime, eventTime, action, x, y, metaState)
+        // 默认宽度已是「X 轴最大可用值」，向外拖会被上限钳住；向内拖（缩小）才反映真实的接管调整。
         handle.dispatchTouchEvent(
             MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 0f, 0f, 0)
         )
         handle.dispatchTouchEvent(
-            MotionEvent.obtain(0L, 100L, MotionEvent.ACTION_MOVE, 100f, 80f, 0)
+            MotionEvent.obtain(0L, 100L, MotionEvent.ACTION_MOVE, -100f, -80f, 0)
         )
         assertTrue(
             "拖拽抓手后面板宽度应变化（before=$beforeW after=${lp.width}）",
@@ -138,6 +216,8 @@ class FloatingPanelTest {
             "拖拽抓手后面板高度应变化（before=$beforeH after=${lp.height}）",
             lp.height != beforeH
         )
+        // 默认贴顶：拖拽前 y=0（Y 轴起点无间隙）
+        org.junit.Assert.assertEquals(0, lp.y)
         panel.hide()
     }
 }

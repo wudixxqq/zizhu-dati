@@ -110,13 +110,88 @@ object FlowPolicy {
     const val STEM_SCORE_MARGIN = 0.05
 
     /**
-     * 选项区放大二次识别（ROI）触发判定（docs/stall-loop-investigation.md P0 + 两次扩展）：
-     * ① 选项=0（q28 全漏）；② 存在 ≤2 字短选项（q7 数字6半漏）；
-     * ③ 只有 1 个选项（真机 q41 12:39：B/C 两行并框成「二一、二」，选择题单选项必为坏帧）。
+     * 优化项3（题干匹配 v3.0）：零命中选项反查救援的题干相似度下限。
+     * 题干三通道全灭（严重错字/首部噪声）时，若全库**有且仅有一道题**的答案文字
+     * 完整无歧义命中屏幕选项，且其题干与屏幕题干仍有基础字符交集（≥0.45）才采纳；
+     * 否则维持 Skip——屏幕选项清晰但题干毫不相关的纯巧合绝不点。
      */
-    fun needsRoiRecovery(optionTexts: List<String>): Boolean =
+    const val ZERO_HIT_STEM_SIM = 0.45
+
+    /**
+     * 选项区放大二次识别（ROI）触发判定（docs/stall-loop-investigation.md P0 + 多次扩展）：
+     * ① 选项=0（q28 全漏）；② 存在 ≤2 字短选项（q7 数字6半漏）；
+     * ③ 只有 1 个选项（真机 q41 12:39：B/C 两行并框成「二一、二」，选择题单选项必为坏帧）；
+     * ④ 选项行**行中内嵌 B~F 标签**（真机 2026-12-02 18:37 q63：B「清除口腔内异物开放气道」与
+     *    C「心脏按压」被 det 并成一行「…开放气道C。心脏按压」，两行都是长文本，①②③全不命中，
+     *    并框原样保留 → 并框防御只能 PAUSE 报人工）。内嵌标签即并框特征，触发 ROI/投影拆行。
+     *    误触代价近零：ROI/投影采纳条件都是「选项只增不减」，合法长文本不受影响；
+     * ⑤ 标签序列不连续（真机 2026-12-02 18:49 q93：「A.风险评价」整行漏检，主档标签=[B,C,D,E]，
+     *    答案「风险评价」被模糊兜底硬塞给「风险分级」行 → 冲突 PAUSE「命中多个屏幕选项」）。
+     *    小程序选项标签永远从 A 连续编号——缺 A 或中间断号 = 漏行铁证。
+     */
+    fun needsRoiRecovery(optionTexts: List<String>, labels: List<String?> = emptyList()): Boolean =
         optionTexts.isEmpty() || optionTexts.size == 1 ||
-            optionTexts.any { it.isNotBlank() && it.length <= 2 }
+            optionTexts.any { it.isNotBlank() && it.length <= 2 } ||
+            optionTexts.any { mergedBoxLabel.containsMatchIn(it) } ||
+            hasLabelGap(labels)
+
+    /** 并框特征：汉字后紧跟「B~F 字母 + 选项分隔符」（正常选项行标签永远在行首） */
+    private val mergedBoxLabel = Regex("[\\u4e00-\\u9fa5][B-F][.、．。:：]")
+
+    /**
+     * 标签缺号判定：非空单字母标签（A~F）排序后必须恰为从 A 起的连续序列。
+     * [B,C,D,E]→缺 A→true；[A,C,D]→断号→true；[A,B,C,D]→false；全无标签→false。
+     */
+    fun hasLabelGap(labels: List<String?>): Boolean {
+        val ls = labels.filterNotNull().map { it.trim().uppercase() }
+            .filter { it.length == 1 && it[0] in 'A'..'F' }
+            .map { it[0] }.distinct().sorted()
+        if (ls.isEmpty()) return false
+        return ls != ('A'..'F').take(ls.size).toList()
+    }
+
+    /**
+     * 渲染时序自愈重采的 Pause 原因白名单（QuizFlowController 主循环使用）：
+     * ①「屏幕未找到答案文字…」——选项区异步淡入未完成，答案行缺失（真机 q7 既有场景）；
+     * ②「题干命中 N 道相似题目…」——半渲染帧题干带噪（既有场景）；
+     * ③「答案文字命中多个屏幕选项（歧义）」——**冲突类（真机 2026-12-02 q93 新增）**：
+     *    漏渲染行使某答案无处安放，模糊兜底把它硬塞给相邻行、与真答案撞车；
+     *    整行淡入完成后重采即可解开（A/B 探针实证：完整渲染帧现役参数即可读全 5 选项）。
+     * 其余 Pause（并框/窃取/未收录等）是帧内容问题而非时序问题，**不在重采范围**，
+     * 维持原暂停行为——白名单外的判定路径零改动。
+     */
+    fun isTransientRenderPause(reason: String): Boolean =
+        reason.startsWith("屏幕未找到答案文字") ||
+            reason.startsWith("题干命中") ||
+            reason.startsWith("答案文字命中多个屏幕选项")
+
+    /** 重采触发类别（日志追溯用）：冲突类单列，便于统计新增路径的实际触发情况 */
+    fun transientPauseKind(reason: String): String =
+        if (reason.startsWith("答案文字命中多个屏幕选项")) "冲突类" else "缺字类"
+
+    /**
+     * ocr_v1.0 优化项3：Skip 半帧自愈——延迟重采间隔（单次，非窗口循环）。
+     * 小程序翻页淡入实测在数百毫秒内完成首行+选项骨架，450ms 足够跨过半帧窗口；
+     * 真未收录的题只多等这一次，保守语义不变。
+     */
+    const val SKIP_RETRY_DELAY_MS = 450L
+
+    /** 题干「已渲染完」的尾部结束符（含全半角括号/问号/冒号/句号/感叹/省略号） */
+    private val stemTerminalChars = "）)？?。．:：!！…"
+
+    /**
+     * 疑似半渲染帧判定（Skip 决策专用，任一特征命中即疑似）：
+     * ① 选项 <2——选项区尚未淡入完成；
+     * ② 题干字数偏短（<14）——首行都未必读全；
+     * ③ 题干末尾无常见结束符——尾部还在渲染（翻页动画从下往上逐段出现）。
+     * 仅用于决定「要不要多等 450ms 重采一次」，不改变任何匹配/决策判定。
+     */
+    fun isHalfRenderedFrame(stem: String, optionCount: Int): Boolean {
+        if (optionCount < 2) return true
+        val s = stem.trim()
+        if (s.length < 14) return true
+        return s.last() !in stemTerminalChars
+    }
 
     /** 翻页结果（纯数据，便于单测与给出准确的暂停原因） */
     enum class TurnOutcome {

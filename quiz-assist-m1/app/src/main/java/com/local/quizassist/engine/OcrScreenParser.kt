@@ -4,6 +4,7 @@ import com.local.quizassist.core.model.QuestionType
 import com.local.quizassist.engine.model.Point
 import com.local.quizassist.engine.model.ScreenOption
 import com.local.quizassist.engine.model.ScreenSnapshot
+import kotlin.math.roundToInt
 
 /**
  * OCR 文本行 → 题目快照（纯 Kotlin，可 JVM 单测）。
@@ -19,8 +20,17 @@ import com.local.quizassist.engine.model.ScreenSnapshot
  */
 object OcrScreenParser {
 
-    /** 一条 OCR 文本行：文字 + 屏幕中心坐标 */
-    data class OcrLine(val text: String, val center: Point)
+    /**
+     * 一条 OCR 文本行：文字 + 屏幕中心坐标
+     * （优化项1 v3.0：left=检测框左缘 x，供折行左对齐校验；
+     * ocr_v1.0 项1/项2：height=检测框高度 px，供中位行高与顶部锚点缓冲计算）。
+     */
+    data class OcrLine(
+        val text: String,
+        val center: Point,
+        val left: Int? = null,
+        val height: Int? = null
+    )
 
     private val submitConfirmKeys = listOf(
         "确认提交", "确定提交", "是否提交", "确认交卷", "确定交卷", "提交后不可", "确认要提交"
@@ -172,6 +182,16 @@ object OcrScreenParser {
     /** 同上形态的独立字母块（正文缺失）：「7A.」独占一行 */
     private val optionDigitPrefixOnly = Regex("^\\s*\\d([A-Fa-f])\\s*[.、．:：,，]\\s*$")
     /**
+     * 优化项6（题干匹配 v3.0）：括号包裹的选项标签 `（A）文字` / `(B) 文字` / `[C]文字`。
+     * 部分平台/OCR 以括号形态输出标签——不剥离会让字母混进选项正文，
+     * 归一化后「a小于1秒」与题库答案「小于1秒」包含关系仍成立，但「（A）对」→「a对」
+     * 会让判断题同义词精确档失效，且污染并框/窃取防御的原文比较。
+     */
+    private val optionBracketLabel =
+        Regex("^\\s*[（(\\[]\\s*([A-Fa-f])\\s*[)）\\]]\\s*[.、．:：,，]?\\s*(\\S.*)$")
+    /** 括号标签独占一行（正文在下一行）：「（B）」 */
+    private val optionBracketPrefixOnly = Regex("^\\s*[（(\\[]\\s*([A-Fa-f])\\s*[)）\\]]\\s*$")
+    /**
      * 题干题号前缀：1. / 1、/ 12．
      * 注意：不能包含「数字+冒号」形式，否则状态栏时间「21:03」会被误判为题号，
      * 导致选错题干（实测踩坑）。
@@ -185,15 +205,50 @@ object OcrScreenParser {
      */
     private val statNumber = Regex("^\\s*(?:\\d{2,}(?:\\s*[:：]\\s*\\d+)?|\\d+\\s*[:：]\\s*\\d+)\\s*$")
 
-    fun parse(lines: List<OcrLine>): ScreenSnapshot? {
+    /**
+     * ocr_v1.0 项2：本帧有效文字框高度中位数（px）。
+     * 兜底 40 = 现机 1080p 实测行高——所有几何阈值按 medianH=40 逐位复现现值，
+     * 高度未知（节点路径/旧调用方全 null）时行为与改前完全一致。
+     */
+    fun medianBoxHeight(lines: List<OcrLine>): Int {
+        val hs = lines.mapNotNull { it.height }.filter { it in 8..400 }.sorted()
+        if (hs.isEmpty()) return 40
+        return hs[hs.size / 2]
+    }
+
+    /**
+     * ocr_v1.0 项1：带顶部动态锚点的解析入口。
+     * anchorStemTopY = 已学习的题干首行顶部 y（首题有效点击后锁定）。
+     * 屏蔽线 cutoffY = anchor − max(50, 1.2×medianH)——向上留缓冲，
+     * 只丢弃 centerY < cutoffY 的检测框（状态栏/标题栏/倒计时噪声）。
+     * 安全阀（防误杀）：屏蔽后解析不出有效题干 → 放行全框重解析，
+     * 调用方检测到返回的 stemTopY 高于锚点线即重置锚点重新学习。
+     */
+    fun parse(lines: List<OcrLine>, anchorStemTopY: Int? = null): ScreenSnapshot? {
+        val medianH = medianBoxHeight(lines)
+        if (anchorStemTopY != null) {
+            val cutoffY = (anchorStemTopY -
+                maxOf(50, (1.2f * medianH).roundToInt())).coerceAtLeast(0)
+            val kept = lines.filter { it.center.y >= cutoffY }
+            if (kept.size >= 2) {
+                parseInternal(kept, medianH)?.let { if (it.stem.isNotBlank()) return it }
+            }
+            // 截止线以下无有效题干：放行全框（保守——宁可带噪也不丢题）
+        }
+        return parseInternal(lines, medianH)
+    }
+
+    private fun parseInternal(lines: List<OcrLine>, medianH: Int): ScreenSnapshot? {
+        // ocr_v1.0 项2：同行聚类容差相对行高化（0.5×medianH，medianH=40 时即原 20px）
+        val rowTol = maxOf(8, (0.5f * medianH).roundToInt())
         // ML Kit 的元素顺序**不保证自上而下**（实测选项的折行续行会被排到最前面），
         // 而选项/题干的解析依赖阅读顺序 → 统一按 (y, x) 排序后再解析。
         val sorted = lines
             .map { it.copy(text = it.text.trim().replace(Regex("\\s+"), " ")) }
             .filter { it.text.isNotEmpty() }
             .sortedWith(
-                // 行容差 20px：同一行的元素（标签块与其正文 y 常差几像素）必须挨在一起，行内按 x 排
-                compareBy({ it.center.y / 20 }, { it.center.x })
+                // 行容差随分辨率自适应：同一行的元素（标签块与其正文 y 常差几像素）必须挨在一起，行内按 x 排
+                compareBy({ it.center.y / rowTol }, { it.center.x })
             )
         // P0（docs/option-conflict-investigation.md）：拆分「内嵌新选项标签」的 OCR 合并框——
         // 真机 q69：B 选项折行尾「”」与 C 首行被 DB 并框，rec 输出 "]C.快开…"，
@@ -208,7 +263,7 @@ object OcrScreenParser {
                     if (s.isNotEmpty()) {
                         // 纵向并框启发：尾段位于合并框下半部，按行距下移；
                         // 横向并框（同行两选项）时 x 不变仅拆文本，坐标误差可接受
-                        cleaned.add(OcrLine(s, if (i == 0) l.center else Point(l.center.x, l.center.y + 40 * i)))
+                        cleaned.add(OcrLine(s, if (i == 0) l.center else Point(l.center.x, l.center.y + 40 * i), if (i == 0) l.left else null, if (i == 0) l.height else null))
                     }
                 }
             }
@@ -222,9 +277,12 @@ object OcrScreenParser {
         // 「上」「一」简繁同形，锚点与「下一」同样可靠；锚点缺失时不猜，直接不点。
         val anchorY = cleaned.firstOrNull { isPrevButton(it.text) }?.center?.y
             ?: cleaned.firstOrNull { it.text.contains("提交试卷") }?.center?.y
+        // ocr_v1.0 项2：导航行带容差相对行高化（1.5×/1.125×medianH，40 时即原 60/45px）
+        val nextBand = (1.5f * medianH).roundToInt()
+        val navBand = (1.125f * medianH).roundToInt()
         val nextCenter = if (anchorY == null) null else
             cleaned.firstOrNull {
-                matchNextButton(it.text) && kotlin.math.abs(it.center.y - anchorY) <= 60
+                matchNextButton(it.text) && kotlin.math.abs(it.center.y - anchorY) <= nextBand
             }?.center
         val hasNextButton = nextCenter != null
         val isSubmitScreen = cleaned.any { l -> submitConfirmKeys.any { l.text.contains(it) } }
@@ -235,9 +293,12 @@ object OcrScreenParser {
         var pendingUnknownLabel = false
         /** 独立字母块（如「B.」）的坐标，用于正文缺失时保留空槽位 */
         var pendingCenter: Point? = null
-        /** 最近加入的选项下标与首行 y：选项文字过长会折行，续行需要并回去 */
-        var lastOptionIdx: Int? = null
-        var lastOptionY: Int? = null
+        /**
+         * 每个选项当前的底部 y（续行合并后下移）：选项文字过长会折行，续行需要并回去。
+         * ocr_v1.0 项4.1：由「单一最近选项跟踪器」升级为按选项下标记账——
+         * 双列并排选项时右列不再覆盖左列状态，左列折行续行不会被错拼到右列末尾。
+         */
+        val optBottom = HashMap<Int, Int>()
 
         /**
          * 把「只有字母、没等到正文」的槽位落库（正文为空）。
@@ -261,21 +322,28 @@ object OcrScreenParser {
             //    「F」+「题」两个碎片，「F」命中独立字母块规则 → 「题」被登记为第 5 个
             //    幻影选项，坐标正落在蓝色导航按钮上 → 点前选中校验误判 SELECTED → 误报暂停）。
             //    导航行带（锚点 ±45px）内、本身不是导航/框架关键词的行一律按按钮碎片丢弃。
-            if (anchorY != null && kotlin.math.abs(line.center.y - anchorY) <= 45 &&
+            if (anchorY != null && kotlin.math.abs(line.center.y - anchorY) <= navBand &&
                 !isNav(text) && !isChrome(text) && text.length <= 2 &&
                 text.none { it in ".、．:：,，" }
             ) {
                 continue
             }
 
-            // 1) 独立字母块（含数字粘连形态「7A.」——真机 q46 复选框误读成数字）
+            // 1) 独立字母块（含数字粘连形态「7A.」——真机 q46 复选框误读成数字；
+            //    优化项6 追加括号形态「（B）」）
             val prefixOnly = optionPrefixOnly.matchEntire(text)
             val digitPrefix = if (prefixOnly == null) optionDigitPrefixOnly.matchEntire(text) else null
-            if ((prefixOnly != null || digitPrefix != null) && !isNav(text)) {
+            val bracketPrefix =
+                if (prefixOnly == null && digitPrefix == null) optionBracketPrefixOnly.matchEntire(text) else null
+            if ((prefixOnly != null || digitPrefix != null || bracketPrefix != null) && !isNav(text)) {
                 // 上一个字母块没等到正文（正文被 OCR 整段漏掉）→ 保留空正文槽位，
                 // 供决策器做「集合补全」推断；直接丢掉会让屏幕选项与题库答案对不上
                 materializePending()
-                pendingLabel = (prefixOnly?.groupValues?.get(1) ?: digitPrefix!!.groupValues[1]).uppercase()
+                pendingLabel = (
+                    prefixOnly?.groupValues?.get(1)
+                        ?: digitPrefix?.groupValues?.get(1)
+                        ?: bracketPrefix!!.groupValues[1]
+                    ).uppercase()
                 pendingCenter = line.center
                 continue
             }
@@ -287,8 +355,7 @@ object OcrScreenParser {
                 && text !in typeLabels.keys
                 && parseOption(text) == null && text !in yesTokens && text !in noTokens) {
                 options += ScreenOption(options.size, text, pendingLabel, text, line.center)
-                lastOptionIdx = options.lastIndex
-                lastOptionY = line.center.y
+                optBottom[options.lastIndex] = line.center.y
                 pendingLabel = null
                 continue
             }
@@ -300,8 +367,7 @@ object OcrScreenParser {
                 && text !in typeLabels.keys && letterless.groupValues[1].length >= 2) {
                 val body = letterless.groupValues[1].trim()
                 options += ScreenOption(options.size, body, pendingLabel, text, line.center)
-                lastOptionIdx = options.lastIndex
-                lastOptionY = line.center.y
+                optBottom[options.lastIndex] = line.center.y
                 pendingLabel = null
                 continue
             }
@@ -328,8 +394,7 @@ object OcrScreenParser {
                 // 新选项带自己的字母且与待定字母不同 → 待定字母的正文确实缺失，保留空槽位
                 if (pendingLabel != null && label != null && label != pendingLabel) materializePending()
                 options += ScreenOption(options.size, text2, label ?: pendingLabel, text, line.center)
-                lastOptionIdx = options.lastIndex
-                lastOptionY = line.center.y
+                optBottom[options.lastIndex] = line.center.y
                 pendingLabel = null
                 pendingCenter = null
                 continue
@@ -338,8 +403,7 @@ object OcrScreenParser {
             // 3) 判断题按钮
             if (text in yesTokens || text in noTokens) {
                 options += ScreenOption(options.size, text, pendingLabel, text, line.center)
-                lastOptionIdx = options.lastIndex
-                lastOptionY = line.center.y
+                optBottom[options.lastIndex] = line.center.y
                 pendingLabel = null
                 continue
             }
@@ -350,22 +414,32 @@ object OcrScreenParser {
                 continue
             }
 
-            // 4.5) 选项正文折行的续行：紧贴上一个选项下方（40~160px）、无字母的裸文字
+            // 4.5) 选项正文折行的续行：紧贴某个选项下方（1.0..4.0×medianH）、无字母的裸文字
             // 真机实测：长选项会折成两行（「…按照」+「0.2%提取」），
             // 续行丢了会让选项文字不完整，导致题库答案匹配不上。
-            val prevIdx = lastOptionIdx
-            val prevY = lastOptionY
-            if (prevIdx != null && prevY != null && text.length >= 2
-                && !isNav(text) && !isChrome(text) && text !in typeLabels.keys
-            ) {
-                val dy = line.center.y - prevY
-                if (dy in 40..160) {
-                    val prev = options[prevIdx]
-                    options[prevIdx] = prev.copy(
+            // ocr_v1.0 项4.1：改为扫描全部选项取最近邻（竖向间距优先、并列取水平 x 最近）——
+            // 双列并排版式下右列不再吞掉左列的折行续行；单列时最近即最后选项，行为与旧版一致。
+            if (text.length >= 2 && !isNav(text) && !isChrome(text) && text !in typeLabels.keys) {
+                var bestIdx = -1
+                var bestDy = Int.MAX_VALUE
+                var bestDx = Int.MAX_VALUE
+                for (i in options.indices) {
+                    val c = options[i].center ?: continue
+                    val bottom = optBottom[i] ?: c.y
+                    val dy = line.center.y - bottom
+                    if (dy < medianH || dy > 4 * medianH) continue
+                    val dx = kotlin.math.abs(c.x - line.center.x)
+                    if (dy < bestDy || (dy == bestDy && dx < bestDx)) {
+                        bestIdx = i; bestDy = dy; bestDx = dx
+                    }
+                }
+                if (bestIdx >= 0) {
+                    val prev = options[bestIdx]
+                    options[bestIdx] = prev.copy(
                         text = (prev.text + text).trim(),
                         nodeText = (prev.nodeText + text)
                     )
-                    lastOptionY = line.center.y
+                    optBottom[bestIdx] = line.center.y
                     continue
                 }
             }
@@ -394,8 +468,10 @@ object OcrScreenParser {
         }
         val finalOptions = deduped.mapIndexed { i, o -> o.copy(index = i) }
 
-        val stemLine = pickStem(stemCandidates) ?: return null
+        val stemLine = pickStem(stemCandidates, medianH) ?: return null
         val type = inferType(stemLine.text, finalOptions, cleaned.map { it.text })
+        // ocr_v1.0 项1：题干首行顶部 y（框高未知按中位行高推算）——供主循环学习顶部锚点
+        val stemTopY = stemLine.center.y - (stemLine.height ?: medianH) / 2
 
         return ScreenSnapshot(
             stem = stemLine.text,
@@ -403,15 +479,20 @@ object OcrScreenParser {
             options = finalOptions,
             hasNextButton = hasNextButton,
             isSubmitScreen = isSubmitScreen,
-            nextButtonCenter = nextCenter
+            nextButtonCenter = nextCenter,
+            stemTopY = stemTopY
         )
     }
 
     /** 题干选择：题号前缀优先，其次长度（OCR 坐标也用于日志） */
-    private fun pickStem(candidates: List<OcrLine>): OcrLine? {
-        // OCR 断行合并：占位符断行 + 句中换行（方案B，带行距证据）
-        val merged = StemPostProcessor.mergeWrapped(candidates.map { it.text to it.center })
-            .map { (t, p) -> OcrLine(t, p) }
+    private fun pickStem(candidates: List<OcrLine>, medianH: Int): OcrLine? {
+        // OCR 断行合并：占位符断行 + 句中换行（方案B，带行距证据；
+        // 优化项1：携带检测框左缘做左对齐校验 + 任意位数新题号截断；
+        // ocr_v1.0 项2：行距窗口按本帧中位行高缩放）
+        val merged = StemPostProcessor.mergeWrappedBoxes(
+            candidates.map { StemPostProcessor.WrapLine(it.text, it.center, it.left, it.height) },
+            medianH
+        ).map { OcrLine(it.text, it.center, it.left, it.height) }
         val meaningful = merged.filter { it.text !in typeLabels.keys }
         if (meaningful.isEmpty()) return null
         val numbered = meaningful.filter { stemNumberPrefix.containsMatchIn(it.text) }
@@ -431,6 +512,8 @@ object OcrScreenParser {
     }
 
     private fun parseOption(text: String): Pair<String?, String>? {
+        // 优化项6：括号标签形态（（A）/ (B) / [C]）优先剥离，防止字母混进选项正文
+        optionBracketLabel.find(text)?.let { return it.groupValues[1].uppercase() to it.groupValues[2].trim() }
         // 误识标签优先（0A. / OB. / OC.）——否则整行会被当成噪声丢弃
         optionBadLabel.find(text)?.let { return it.groupValues[1].uppercase() to it.groupValues[2].trim() }
         // 数字粘连标签（7A. / 2B.，分隔符必须有）——真机 q46 复选框误读成「7」

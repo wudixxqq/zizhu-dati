@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 调试工具入口开关（节点抓取等）：release 恒为 false（入口隐藏且不绑定逻辑），
+         debug 源集 src/debug/res/values/bools.xml 覆盖为 true -->
+    <bool name="show_debug_tools">false</bool>
+</resources>

@@ -82,10 +82,18 @@ class MatcherTruncationTest {
         assertEquals(true, exact.byExact)
         assertEquals(false, exact.ambiguous)
 
-        // 末尾一个错字：与「50台」那道只差 1 个字，分数几乎相同 → 必须判歧义
+        // 末尾一个错字：与「50台」那道只差 1 个字，分数几乎相同 → closeRace。
+        // 优化项5（题干匹配 v3.0）行为变更：屏幕题干**完整**且含「含20台」硬数字信号，
+        // 第一名信号一致、第二名（50台）明确冲突 → 关键信号裁决为非歧义（不是赌，是证据）；
+        // 真正不可区分的截断场景见「首行含OCR错字也能命中」——仍必须判歧义。
         val fuzzy = matcher.match("使用各类特种设备（不含气瓶）总量（  ）台以上（含20台）的使用单位应设置机钩")!!
         assertEquals(false, fuzzy.byExact)
-        assertEquals("近似题不可区分时应判歧义", true, fuzzy.ambiguous)
+        assertEquals("数字信号唯一一致应裁决为正题", false, fuzzy.ambiguous)
+        assertEquals(bank[1].stem, fuzzy.question.stem)
+
+        // 信号无区分度（屏幕不含 20/50）时保守判定不变
+        val truncated = matcher.match("使用各类特种设备（不含气瓶）总量（  ）台以上")!!
+        assertEquals("截断题干无数字信号 → 仍判歧义", true, truncated.ambiguous)
     }
 
     @Test

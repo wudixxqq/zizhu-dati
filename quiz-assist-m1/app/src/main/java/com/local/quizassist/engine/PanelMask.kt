@@ -16,7 +16,42 @@ object PanelMask {
     /** 屏幕上的矩形区域（像素），与 Android Rect 解耦以便 JVM 单测 */
     data class RectI(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
-    /** 当前悬浮窗边界；由 UI 层上报，隐藏时置 null（null = 无需过滤） */
+    /**
+     * 顶部带丢弃策略接口（方案1 的可扩展预留位）。
+     *
+     * 输入识别行中心 y（**全屏坐标系**）与当前面板边界，输出该行是否直接抛弃。
+     * 后续升级为动态取值（如 `bounds.bottom + 50`）时，仅需替换 [PanelMask.topBandPolicy]
+     * 的实现，[PanelMask.filterOut] 核心链路零改动。
+     */
+    fun interface TopBandPolicy {
+        fun shouldDiscard(centerY: Int, bounds: RectI?): Boolean
+    }
+
+    /** 固定带策略：centerY ∈ [0, bottomInclusive] 抛弃（负值视为异常数据一并抛弃） */
+    class FixedTopBand(private val bottomInclusive: Int) : TopBandPolicy {
+        override fun shouldDiscard(centerY: Int, bounds: RectI?): Boolean = centerY <= bottomInclusive
+    }
+
+    /** 关闭顶部带：调用方坐标系不是全屏（如裁剪图本地坐标）或单测需要时使用 */
+    object NoTopBand : TopBandPolicy {
+        override fun shouldDiscard(centerY: Int, bounds: RectI?): Boolean = false
+    }
+
+    /**
+     * 顶部带底边（含）：面板贴顶 y=0、默认高 425px、底边缓冲 50px → 0~475。
+     * 该带内只可能是状态栏/悬浮面板/面板底边残留，绝不含当前题目正文。
+     */
+    const val TOP_BAND_BOTTOM_INCLUSIVE = 475
+
+    /**
+     * 当前顶部带策略，默认固定 [0, 475]（方案1）。
+     * 升级动态策略示例（无需改 filterOut）：
+     * `PanelMask.topBandPolicy = PanelMask.TopBandPolicy { y, b -> b != null && y <= b.bottom + 50 }`
+     */
+    @Volatile
+    var topBandPolicy: TopBandPolicy = FixedTopBand(TOP_BAND_BOTTOM_INCLUSIVE)
+
+    /** 当前悬浮窗边界；由 UI 层上报，隐藏时置 null（null = 无需坐标过滤，文本/顶部带仍生效） */
     @Volatile
     var activeBounds: RectI? = null
 
@@ -45,12 +80,17 @@ object PanelMask {
         return listOf("区域识别", "拖拽", "确认（再点", "已暂停", "区域:", "区域：").any { t.contains(it) }
     }
 
-    /** 剔除悬浮窗区域内 + 自家 UI 文本的识别行；bounds 为 null 时仍过滤文本黑名单 */
+    /**
+     * 剔除识别行：顶部带策略（默认 [0,475]）→ 自家 UI 文本黑名单 → 面板矩形坐标，三层依次判定。
+     * bounds 为 null 时坐标层失效，顶部带与文本层仍生效。
+     */
     fun filterOut(
         lines: List<OcrScreenParser.OcrLine>,
         bounds: RectI?
     ): List<OcrScreenParser.OcrLine> =
         lines.filterNot {
-            isOwnUiText(it.text) || (bounds != null && isInside(it.center.x, it.center.y, bounds))
+            topBandPolicy.shouldDiscard(it.center.y, bounds) ||
+                isOwnUiText(it.text) ||
+                (bounds != null && isInside(it.center.x, it.center.y, bounds))
         }
 }

@@ -4,11 +4,13 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.local.quizassist.R
 import com.local.quizassist.a11y.QuizAccessibilityService
@@ -65,30 +67,64 @@ class MainActivity : AppCompatActivity() {
             ))
         }
         findViewById<Button>(R.id.btn_start_practice).setOnClickListener {
-            startPractice()
+            // 仅唤出控制面板；答题需用户在面板上手动点「开始」（2026-11-30 移除自动开始）
+            startPractice(auto = false)
         }
         findViewById<Button>(R.id.btn_view_unmatched).setOnClickListener {
             startActivity(Intent(this, UnmatchedActivity::class.java))
         }
-        findViewById<Button>(R.id.btn_dump_nodes).setOnClickListener {
-            dumpCurrentNodes()
+        // 节点抓取为调试专用入口：release（show_debug_tools=false）隐藏按钮且不绑定逻辑，
+        // 正式版本中该功能对用户不可见、不可触发。
+        val dumpButton = findViewById<Button>(R.id.btn_dump_nodes)
+        if (resources.getBoolean(R.bool.show_debug_tools)) {
+            dumpButton.setOnClickListener { dumpCurrentNodes() }
+        } else {
+            dumpButton.visibility = View.GONE
         }
         findViewById<Button>(R.id.btn_diagnose).setOnClickListener {
-            exportDiagnostics()
+            shareDiagnostics()
         }
 
         // 自动化测试入口：adb shell am start -n com.local.quizassist/.ui.MainActivity --ez autostart true
-        // 可在无人值守情况下复现「点击开始练习」的完整路径，用于回归验证。
+        // 无人值守回归专用：唤出面板的同时直接启动主循环（普通用户点按钮不会自动开始）。
         if (intent?.getBooleanExtra(EXTRA_AUTOSTART, false) == true) {
-            bankStatus.postDelayed({ startPractice() }, 800)
+            bankStatus.postDelayed({ startPractice(auto = true) }, 800)
         }
     }
 
-    /** 导出诊断报告到应用私有目录，adb run-as 即可拉取 */
-    private fun exportDiagnostics() {
+    /**
+     * 分享诊断报告：报告生成逻辑不变（Diagnostics.export 写入 files/diagnose.txt），
+     * 通过 FileProvider + 系统分享面板（ACTION_SEND）把文件发给微信等已安装应用。
+     *
+     * 单 txt 流是**微信兼容的唯一形态**（真机 2026-12-02 实测）：P4 曾尝试
+     * txt+OCR 截图 SEND_MULTIPLE，微信接收端对多文件仅支持照片，混合类型直接
+     * 提示「仅支持照片多文件」拒收。且报告第 12 节已内嵌清洗前原始框清单，
+     * 文本自含全部取证信息；需要原图时用 adb 拉 files/debug_capture.png。
+     */
+    private fun shareDiagnostics() {
         RunLog.init(applicationContext)
-        val file = Diagnostics.export(this)
-        Toast.makeText(this, getString(R.string.diagnose_done, file.absolutePath), Toast.LENGTH_LONG).show()
+        // 清理 P4 已回滚方案的残留附件（不再产生，旧安装设备可能留有）
+        runCatching { java.io.File(filesDir, "diagnose_share.jpg").delete() }
+        val result = runCatching {
+            val file = Diagnostics.export(this)
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        result.onSuccess { share ->
+            val chooser = Intent.createChooser(share, getString(R.string.share_diagnostics_title))
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(chooser)
+        }.onFailure { e ->
+            Toast.makeText(
+                this,
+                getString(R.string.share_failed, e.message ?: "未知错误"),
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     /** 抓取当前屏幕的无障碍节点，落地到应用私有目录供 adb pull 分析 */
@@ -102,8 +138,12 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, getString(R.string.dump_done, path), Toast.LENGTH_LONG).show()
     }
 
-    /** 启动练习：检查悬浮窗权限 → 启动前台服务显示控制面板 */
-    private fun startPractice() {
+    /**
+     * 启动练习：检查悬浮窗权限 → 启动前台服务显示控制面板。
+     * auto=false（默认，用户点按钮）：只唤出面板，答题由面板「开始」手动触发；
+     * auto=true（adb 回归）：唤出面板的同时直接启动主循环。
+     */
+    private fun startPractice(auto: Boolean = false) {
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, R.string.overlay_required, Toast.LENGTH_LONG).show()
             startActivity(
@@ -126,10 +166,10 @@ class MainActivity : AppCompatActivity() {
                 .show()
             return
         }
-        // 关键：必须启动主循环，否则只是显示悬浮窗、不会真的答题
         startForegroundService(
             Intent(this, PracticeService::class.java)
                 .setAction(PracticeService.ACTION_START)
+                .putExtra(PracticeService.EXTRA_AUTO, auto)
         )
         Toast.makeText(this, R.string.practice_started, Toast.LENGTH_SHORT).show()
     }

@@ -53,8 +53,8 @@ class PanelMaskTest {
     fun `剔除面板区域后题干来自真实页面`() {
         val filtered = PanelMask.filterOut(frame, bounds)
         assertEquals(
-            "面板区域 6 行应被剔除（已暂停/统计/旧题干/开始/继续/停止）",
-            frame.size - 6, filtered.size
+            "面板区域 6 行 + 顶部带 1 行（统计数 195@454）应被剔除",
+            frame.size - 7, filtered.size
         )
         val snap = OcrScreenParser.parse(filtered)!!
         assertEquals("4.人体四大生命体征指的是：", snap.stem)
@@ -108,7 +108,43 @@ class PanelMaskTest {
 
     @Test
     fun `页面行不在面板区域内时全部保留`() {
-        val pageOnly = frame.filter { it.center.y < 1500 }
+        // 顶部带 [0,475] 之外的页面行（本场景面板在底部，顶部带独立生效）
+        val pageOnly = frame.filter { it.center.y in 476..1500 }
         assertEquals(pageOnly.size, PanelMask.filterOut(pageOnly, bounds).size)
+    }
+
+    @Test
+    fun `顶部固定带边界值0与475`() {
+        val at0 = line("4.题干在y0", 300, 0)
+        val at475 = line("4.题干在带底", 300, 475)
+        val at476 = line("4.题干在带外", 300, 476)
+        val out = PanelMask.filterOut(listOf(at0, at475, at476), null)
+        assertEquals("0 与 475（含）抛弃，476 保留", listOf("4.题干在带外"), out.map { it.text })
+    }
+
+    @Test
+    fun `固定带与面板边界无关`() {
+        // 方案1 语义：即使 bounds 在底部（不覆盖顶部），0~475 带内行仍被抛弃
+        val top = line("195", 193, 454)
+        assertEquals(0, PanelMask.filterOut(listOf(top), PanelMask.RectI(170, 1830, 1030, 2160)).size)
+    }
+
+    @Test
+    fun `策略接口可替换为动态实现且无需改动filterOut`() {
+        val saved = PanelMask.topBandPolicy
+        try {
+            // 预留升级路径示例：动态取 bounds.bottom + 50
+            PanelMask.topBandPolicy = PanelMask.TopBandPolicy { y, b -> b != null && y <= b.bottom + 50 }
+            val topBounds = PanelMask.RectI(16, 0, 1052, 425)
+            assertEquals(0, PanelMask.filterOut(listOf(line("4.题干", 300, 470)), topBounds).size)
+            assertEquals(1, PanelMask.filterOut(listOf(line("4.题干", 300, 476)), topBounds).size)
+            // 动态策略在 bounds=null 时不剔除（区别于固定带）
+            assertEquals(1, PanelMask.filterOut(listOf(line("4.题干", 300, 470)), null).size)
+            // 裁剪本地坐标场景可整体关闭顶部带
+            PanelMask.topBandPolicy = PanelMask.NoTopBand
+            assertEquals(1, PanelMask.filterOut(listOf(line("195", 193, 454)), null).size)
+        } finally {
+            PanelMask.topBandPolicy = saved
+        }
     }
 }

@@ -132,8 +132,24 @@ class PaddleOcrEngine(
                 Log.w(TAG, "PP-OCR 推理失败: ${t.message}")
                 emptyList()
             }
+            dumpRawBoxes(boxes)
             boxesToLines(boxes)
         }
+
+    /**
+     * 诊断升级 P3：最近一帧**清洗前**原始框清单落盘（报告第 12 节数据源）。
+     * 每主识别帧覆盖写 ~2KB；失败静默——绝不影响识别主链路。
+     * ROI/投影等救援帧不覆盖（保留主档帧，才能对照「漏行/并框」原始证据）。
+     */
+    private fun dumpRawBoxes(boxes: List<com.local.quizassist.ocr.ppocr.OcrBox>) {
+        runCatching {
+            java.io.File(context.filesDir, "last_ocr_boxes.txt").writeText(
+                boxes.joinToString("\n") { b ->
+                    "「${b.text}」 conf=${String.format(java.util.Locale.US, "%.3f", b.score)} 中心=(${b.centerX},${b.centerY})"
+                }
+            )
+        }
+    }
 
     /**
      * P0（docs/stall-loop-investigation.md）：选项区放大二次识别。
@@ -152,7 +168,10 @@ class PaddleOcrEngine(
     suspend fun recognizeOptionsPixels(
         argb: IntArray, w: Int, h: Int, yTop: Int, yBottom: Int
     ): List<OcrScreenParser.OcrLine> = withContext(Dispatchers.Default) {
-        val roi = PpOcrCore.cropUpscale2x(argb, w, h, yTop, yBottom) ?: return@withContext emptyList()
+        // ocr_v1.0 项5.1：双线性插值（夹具 A/B 实锤：q28 帧找回最近邻完全漏检的「二」选项框，
+        // q41 帧 +2 框，q7/q87 均分持平或更高；RoiUpscaleAbTest 数据驱动切换）
+        val roi = PpOcrCore.cropUpscale2x(argb, w, h, yTop, yBottom, bilinear = true)
+            ?: return@withContext emptyList()
         val boxes = try {
             synchronized(lock) {
                 ensureInit()
@@ -239,7 +258,7 @@ class PaddleOcrEngine(
             line = OcrTextCleaner.fixMislabelledOptions(listOf(line)).first()
             line = OcrTextCleaner.normalizeOptionLabels(listOf(line)).first()
             if (line.isEmpty()) continue
-            out += OcrScreenParser.OcrLine(line, Point(((x0 + x1) / 2), (by0 + by1) / 2))
+            out += OcrScreenParser.OcrLine(line, Point(((x0 + x1) / 2), (by0 + by1) / 2), x0, by1 - by0)
         }
         out
     }
@@ -266,7 +285,11 @@ class PaddleOcrEngine(
                     )
                 }
             } else {
-                out += OcrScreenParser.OcrLine(line, Point(box.centerX, box.centerY))
+                val leftX = floatArrayOf(box.quad[0], box.quad[2], box.quad[4], box.quad[6]).minOrNull()?.toInt()
+                // ocr_v1.0 项2：检测框竖向高度（供中位行高与顶部锚点缓冲）
+                val boxH = (floatArrayOf(box.quad[1], box.quad[3], box.quad[5], box.quad[7]).maxOrNull()
+                    ?: 0f) - (floatArrayOf(box.quad[1], box.quad[3], box.quad[5], box.quad[7]).minOrNull() ?: 0f)
+                out += OcrScreenParser.OcrLine(line, Point(box.centerX, box.centerY), leftX, boxH.toInt())
             }
         }
         return out

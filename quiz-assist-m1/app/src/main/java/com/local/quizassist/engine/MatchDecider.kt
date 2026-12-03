@@ -25,11 +25,22 @@ class MatchDecider(private val matcher: QuestionMatcher) {
         if (snapshot.stem.isBlank() || snapshot.options.isEmpty()) return FlowDecision.NoQuestion
 
         // P2：按屏幕题型优先过滤候选（判断题屏不再命中共享法规名称的单选题），带安全回退
-        val match = matcher.match(snapshot.stem, snapshot.type)
-            ?: return FlowDecision.Skip
+        var match = matcher.match(snapshot.stem, snapshot.type)
+        if (match == null) {
+            // 优化项3（题干匹配 v3.0）：零命中选项反查救援——题干三通道全灭（严重错字/
+            // 首部噪声击穿锚定窗口）时，屏幕选项仍可能唯一反查出题目。
+            // 高门槛：全库有且仅有一道题的答案文字完整无歧义命中屏幕选项，
+            // 且题干与屏幕有基础字符交集（≥0.45，排除纯巧合）；否则维持 Skip。
+            val rescued = rescueByFullBankOptions(snapshot) ?: return FlowDecision.Skip
+            match = com.local.quizassist.core.model.MatchResult(rescued.question, rescued.sim, byExact = false)
+        }
 
         // 命中多道难以区分的题目
         var question = if (match.ambiguous) {
+            if (match.byExact) {
+                RunLog.i("同形题消歧：精确通道命中 ${match.question.stem.take(20)} 的同形多题，按屏幕选项消歧")
+                DefenseCounters.exactSameShape.incrementAndGet()
+            }
             // 消歧时取**全量**候选（首行相同的一批题覆盖率都是 1.00，正题可能排在很后面，
             // 真机实测同首行可达数十道）；屏幕选项是强过滤条件，全量过滤不会误判。
             // 展示给用户时仍只列前 3 条。
@@ -61,6 +72,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                     "答案共识消歧：${candidates.size} 道候选点击目标完全一致 " +
                         "(${consensus.first()})，无需确定具体题目，直接作答"
                 )
+                DefenseCounters.disambigConsensus.incrementAndGet()
                 chosen.question
             } else if (maxHit >= 1 && winners.size == 1) {
                 val chosen = candidates[winners.first()]
@@ -68,6 +80,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                     "歧义消解：候选「${chosen.question.stem.take(24)}」答案命中 " +
                         "${maxHit}/${chosen.question.answerTexts.size}（其余候选命中更少），按它作答"
                 )
+                DefenseCounters.disambigHits.incrementAndGet()
                 chosen.question
             } else if (winners.size > 1 && maxHit >= 1 && run {
                     // 命中数并列 → **题干得分维度**消歧（真机 q7 数字题 2026-11-29 10:41）：
@@ -86,6 +99,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                         "${String.format(java.util.Locale.US, "%.2f", best.score)} 显著高于次高 " +
                         "${String.format(java.util.Locale.US, "%.2f", secondScore)}（命中数并列），按它作答"
                 )
+                DefenseCounters.disambigScore.incrementAndGet()
                 best.question
             } else {
                 // 无法唯一确定：把候选题干展示出来（附命中数便于排查），请用户对照屏幕判断
@@ -146,6 +160,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
         }
 
         if (!screenMatch.isComplete) {
+            if (screenMatch.conflict) DefenseCounters.conflictPause.incrementAndGet()
             val reason = when {
                 screenMatch.conflict -> "答案文字命中多个屏幕选项（歧义）"
                 screenMatch.unmatchedAnswers.isNotEmpty() -> "屏幕未找到答案文字：${screenMatch.unmatchedAnswers.joinToString("、")}"
@@ -184,6 +199,7 @@ class MatchDecider(private val matcher: QuestionMatcher) {
             if (merged != null) {
                 val onText = snapshot.optionTexts.getOrElse(merged.optionIndex) { "" }
                 RunLog.w("并框防御：答案「${merged.answerText}」命中的选项「$onText」含其他选项文字，暂停防错点")
+                DefenseCounters.mergedBoxPause.incrementAndGet()
                 return FlowDecision.Pause(
                     "疑似OCR并框：命中选项含其他选项文字（点击可能落错行），请人工点选正确选项",
                     listOf("idx=${merged.optionIndex} $onText"),
@@ -194,9 +210,13 @@ class MatchDecider(private val matcher: QuestionMatcher) {
 
         // 包含窃取检测（真机 q41 12:55 二次复现：C 行「一、二」被 rec 整行误读为「—」，
         // 答案「一、二」经包含通道命中 A 行「二」0.95 → 又错点成「二」）。
-        // 规则：非精确命中的目标行文字若**恰好等于题库中另一个选项**（非答案本身），
+        // 规则：非精确命中的目标行**原文**若恰好等于题库另一个选项的原文，
         // 说明该行已被那个选项明确占用，答案不能靠包含偷它 → 保守 PAUSE 给出正确答案。
         // （q28 数字等价场景不受影响：C 误读「1」不等于任何题库选项原文，仍可命中。）
+        // 原文比较而非归一化比较（真机 2026-12-02 18:25 q22 误报修复）：答案行「一、二」被
+        // 读成「—、二」时，归一化剥掉「—、」后与选项「二」相同 → 旧判定把**已读出的答案行
+        // 自己**当成被窃取目标，屏幕明明有正确答案却 PAUSE。原文「—、二」≠「二」即放行；
+        // 真窃取场景（q41：目标行原文就是「二」）仍被拦住。
         if (question.type != com.local.quizassist.core.model.QuestionType.JUDGE) {
             val stolen = screenMatch.matches.firstOrNull { m ->
                 if (m.score >= 0.999) return@firstOrNull false
@@ -208,14 +228,16 @@ class MatchDecider(private val matcher: QuestionMatcher) {
                 // 「答案是行的子串」（共同特征字段：答案「物品混放」⊂ 行「物品混放导致火灾」）
                 // 是 OCR 截断的合法包含形态，由一对一分配处理，不能拦。
                 if (on.isEmpty() || on == ansNorm || !ansNorm.contains(on)) return@firstOrNull false
+                val raw = snapshot.options.getOrNull(m.optionIndex)?.text?.trim().orEmpty()
                 question.options.any { bo ->
                     val bn = TextNormalizer.normalizeOption(bo.text)
-                    bn.isNotEmpty() && bn != ansNorm && bn == on
+                    bn.isNotEmpty() && bn != ansNorm && bo.text.trim() == raw
                 }
             }
             if (stolen != null) {
                 val onText = snapshot.optionTexts.getOrElse(stolen.optionIndex) { "" }
                 RunLog.w("包含窃取防御：答案「${stolen.answerText}」拟点的「$onText」恰为题库其他选项原文，暂停防错点")
+                DefenseCounters.stolenPause.incrementAndGet()
                 return FlowDecision.Pause(
                     "疑似误读错位：目标选项与题库其他选项完全相同（答案行可能未被读出），请人工点选正确选项",
                     listOf("idx=${stolen.optionIndex} $onText"),
@@ -232,6 +254,50 @@ class MatchDecider(private val matcher: QuestionMatcher) {
             letters = screenMatch.optionIndices
                 .mapNotNull { snapshot.options.getOrNull(it)?.label }.joinToString("")
         )
+    }
+
+    /** 零命中反查结果：候选题 + 它与屏幕题干的字符相似度 */
+    private data class FullBankRescue(val question: Question, val sim: Double)
+
+    /**
+     * 优化项3（题干匹配 v3.0）：零命中时的选项反查救援。
+     *
+     * 与 [rescueByScreenOptions] 的区别：后者是「题干已命中某题、但该题答案不在屏幕上」
+     * 的候选池内再找；本函数处理题干三通道全灭（`match` 返回 null）的极端脏帧——
+     * 遍历**全库**，筛「全部答案文字完整无歧义命中当前屏幕选项」的题，
+     * 仅当全库唯一解且题干仍有基础字符交集（相似度 ≥[FlowPolicy.ZERO_HIT_STEM_SIM]）才采纳。
+     *
+     * 保守边界（宁可 Skip 不可错点）：
+     * - 多个解 → 放弃（无法确定具体是哪道）；
+     * - 无解 → 放弃；
+     * - 题干相似度 <0.45（纯选项巧合，屏幕根本没这道题）→ 放弃。
+     */
+    private fun rescueByFullBankOptions(snapshot: ScreenSnapshot): FullBankRescue? {
+        if (snapshot.optionTexts.isEmpty()) return null
+        val screenNorm = TextNormalizer.normalize(snapshot.stem)
+        if (screenNorm.isEmpty()) return null
+        val solutions = matcher.allQuestions.mapNotNull { q ->
+            val m = ScreenOptionMatcher.match(
+                type = q.type,
+                answerTexts = q.answerTexts,
+                screenOptions = snapshot.optionTexts
+            )
+            if (!m.isComplete || m.conflict || m.optionIndices.isEmpty()) return@mapNotNull null
+            val sim = com.local.quizassist.core.Similarity.lcsRatio(screenNorm, TextNormalizer.normalize(q.stem))
+            if (sim < FlowPolicy.ZERO_HIT_STEM_SIM) return@mapNotNull null
+            FullBankRescue(q, sim)
+        }
+        // 多个解或无解 → 不救援（保守 Skip）
+        if (solutions.size != 1) return null
+        val r = solutions.first()
+        RunLog.i(
+            "零命中反查救援：题干三通道全灭，但全库唯一「${r.question.stem.take(20)}」" +
+                "答案完整命中屏幕选项（题干相似度 ${
+                    String.format(java.util.Locale.US, "%.2f", r.sim)
+                }）"
+        )
+        DefenseCounters.rescueZeroHit.incrementAndGet()
+        return r
     }
 
     /** 救援结果：候选题 + 它与屏幕选项的匹配结果 */

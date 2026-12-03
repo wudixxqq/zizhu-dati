@@ -44,6 +44,12 @@ object ScreenOptionMatcher {
     /** 启用「长文本覆盖率」所需的最小长度（长短串都要达到） */
     private const val FUZZY_LONG_LEN = 12
 
+    /** 优化项6：单字容错通道命中记分（低于主档，仅表示「已唯一确认」） */
+    private const val EDIT_RESCUE_SCORE = 0.80
+    /** 优化项6：单字容错所需最小长度与长度占比 */
+    private const val EDIT_MIN_LEN = 4
+    private const val EDIT_LEN_RATIO = 0.85
+
     private val yesAliases = listOf("对", "正确", "√", "是")
     private val noAliases = listOf("错", "错误", "×", "否")
 
@@ -123,9 +129,33 @@ object ScreenOptionMatcher {
             }
         }
 
-        val conflict = matches.groupBy { it.optionIndex }.any { it.value.size > 1 }
-        if (!conflict) return ScreenMatchResult(matches, stillUnmatched, false)
+        // 优化项6（题干匹配 v3.0）：选项级**单字容错**通道。
+        // 既有模糊档按同位置对齐率打分，两个形近候选分差 <0.20 时整条放弃（真机：
+        // 答案「安全阀失效」屏幕 [安全阀失笑, 安全阀失效能]——后者对齐率更高却是 2 字差异）。
+        // 本档用编辑距离做硬约束：距离 ≤1、双方长度 ≥4、长度占比 ≥0.85，
+        // 且**全屏幕选项唯一命中**——同时命中两个即判歧义，宁可留给上层 Pause 绝不错点。
+        val finalUnmatched = mutableListOf<String>()
+        for (ans in stillUnmatched) {
+            val targets = if (type == QuestionType.JUDGE) judgeAliases(ans) else listOf(ans)
+            val hits = normOptions.mapIndexedNotNull { i, on ->
+                if (on.isEmpty()) return@mapIndexedNotNull null
+                val ok = targets.any { t ->
+                    val tn = TextNormalizer.normalizeOption(t)
+                    tn.isNotEmpty() && editClose(on, tn)
+                }
+                if (ok) i else null
+            }
+            if (hits.size == 1) {
+                matches += ScreenOptionMatch(ans, hits.first(), EDIT_RESCUE_SCORE)
+                com.local.quizassist.engine.DefenseCounters.optionEditRescue.incrementAndGet()
+            } else {
+                // 0 命中=真不在屏幕；≥2 命中=形近歧义——都保守交给上层（Pause/Skip）
+                finalUnmatched += ans
+            }
+        }
 
+        val conflict = matches.groupBy { it.optionIndex }.any { it.value.size > 1 }
+        if (!conflict) return ScreenMatchResult(matches, finalUnmatched, false)
         // 唯一性校验（P1 纵深，docs/option-conflict-investigation.md）：
         // 上面主循环每个答案独立取 argmax，无一对一约束——答案文字含共同特征字段
         // （如两条答案都含「缺失或失效」）时，多条答案会同时抢占同一屏幕选项。
@@ -262,5 +292,35 @@ object ScreenOptionMatcher {
         val n = minOf(a.length, b.length)
         for (i in 0 until n) if (a[i] == b[i]) same++
         return same.toDouble() / maxLen
+    }
+
+    /** 优化项6：单字容错判定——长度 ≥4、长度占比 ≥0.85、编辑距离 ≤1 */
+    private fun editClose(a: String, b: String): Boolean {
+        if (a.length < EDIT_MIN_LEN || b.length < EDIT_MIN_LEN) return false
+        if (minOf(a.length, b.length).toDouble() / maxOf(a.length, b.length) < EDIT_LEN_RATIO) return false
+        return editDistanceAtMost1(a, b)
+    }
+
+    /** 有界编辑距离（≤1）：滚动数组 DP + 行最小值剪枝 */
+    private fun editDistanceAtMost1(a: String, b: String): Boolean {
+        if (kotlin.math.abs(a.length - b.length) > 1) return false
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            var rowMin = dp[0]
+            for (j in 1..b.length) {
+                val tmp = dp[j]
+                dp[j] = minOf(
+                    prev + if (a[i - 1] == b[j - 1]) 0 else 1,
+                    dp[j] + 1,
+                    dp[j - 1] + 1
+                )
+                prev = tmp
+                if (dp[j] < rowMin) rowMin = dp[j]
+            }
+            if (rowMin > 1) return false
+        }
+        return dp[b.length] <= 1
     }
 }

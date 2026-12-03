@@ -6,10 +6,13 @@ import com.local.quizassist.engine.model.ScreenSnapshot
 import com.local.quizassist.ocr.OcrRecognizer
 import com.local.quizassist.ocr.ScreenCapture
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.math.roundToInt
 
 /**
  * M3 组合采集器：节点路径优先，失败则回退 OCR。
@@ -28,6 +31,9 @@ class CaptureCoordinator(
 
         /** OCR 单次识别超时（毫秒）——防止引擎异常把主循环卡死 */
         const val OcrTimeoutMs = 8000L
+
+        /** 节点路径连续失败多少次后熔断（本次任务全程改用 OCR） */
+        const val NODE_FAIL_LIMIT = 3
     }
 
     interface FatalErrorListener {
@@ -37,6 +43,32 @@ class CaptureCoordinator(
     /** 统计：OCR 兜底触发次数（用于诊断节点路径是否失效） */
     @Volatile
     var ocrFallbackCount: Int = 0
+        private set
+
+    /**
+     * ocr_v1.1 节点路径熔断：连续失败计数（解析不出题目/退化快照各记 1 次，
+     * 成功一次即清零）。达到 [NODE_FAIL_LIMIT] → 本次任务全程禁用节点路径，
+     * 不再做无效的节点树遍历与「仅采集到 0 个文本节点」告警（canvas 渲染的
+     * 小程序节点树恒为空，每轮白付一次遍历成本 + 一条日志噪音）。
+     */
+    @Volatile
+    var nodeFailStreak: Int = 0
+        private set
+
+    /** 节点路径是否已熔断禁用；任务重新启动（[resetNodePathState]）后恢复节点优先 */
+    @Volatile
+    var nodePathDisabled: Boolean = false
+        private set
+
+    /** 任务启动时复位：恢复「节点优先 + OCR 兜底」初始策略 */
+    fun resetNodePathState() {
+        nodeFailStreak = 0
+        nodePathDisabled = false
+    }
+
+    /** 最近一次 capture 的采集来源（诊断升级 P3，报告第 11 节「来源」字段） */
+    @Volatile
+    var lastSource: String = ""
         private set
 
     /** 截屏不可用是否已提示过（避免每轮刷屏） */
@@ -50,23 +82,59 @@ class CaptureCoordinator(
     var freeformSuspected: Boolean = false
         private set
 
-    /** 采集当前题目快照；节点路径失败时自动走 OCR */
-    suspend fun capture(): ScreenSnapshot? {
-        // 1) 节点路径
-        val lines = withContext(Dispatchers.Main) { service.collectTextLines() }
-        val fromNodes = NodeScreenParser.parse(lines)
-        if (fromNodes != null) {
+    /**
+     * 采集当前题目快照；节点路径失败时自动走 OCR。
+     * ocr_v1.0 项1：anchorStemTopY=已学习的题干首行顶部 y（null=未学习，行为同旧）。
+     */
+    suspend fun capture(anchorStemTopY: Int? = null): ScreenSnapshot? {
+        // 1) 节点路径（熔断后跳过：不再遍历空节点树、不再刷「仅采集到 0 个文本节点」）
+        val lines: List<String>
+        val fromNodes: ScreenSnapshot?
+        if (nodePathDisabled) {
+            lines = emptyList()
+            fromNodes = null
+        } else {
+            lines = withContext(Dispatchers.Main) { service.collectTextLines() }
+            fromNodes = NodeScreenParser.parse(lines)
+        }
+        // 退化快照判定：解析"成功"但没有选项且不是提交页——多为 WebView 未暴露题目文本、
+        // 仅采到页面装饰节点被误当题干（Android 17 新机实测：[更多, 关闭] 空转 32 轮，
+        // OCR 兜底被"节点解析成功"挡住从未触发）。此时不能采信，继续走 OCR。
+        val nodeDegenerate = fromNodes != null &&
+            fromNodes.options.isEmpty() && !fromNodes.isSubmitScreen
+        if (fromNodes != null && !nodeDegenerate) {
+            nodeFailStreak = 0
             if (ocrFallbackCount > 0) {
                 RunLog.i("节点路径恢复（此前 OCR 兜底 $ocrFallbackCount 次）")
                 ocrFallbackCount = 0
             }
+            lastSource = "节点"
             return fromNodes
+        }
+
+        // 节点路径失败/退化 → 计入连续失败；达到阈值即熔断（本任务全程 OCR）
+        if (!nodePathDisabled) {
+            nodeFailStreak++
+            if (nodeFailStreak >= NODE_FAIL_LIMIT) {
+                nodePathDisabled = true
+                RunLog.i(
+                    "节点路径连续 $nodeFailStreak 次未解析出题目，本次任务熔断：全程改用 OCR" +
+                        "（重新开始后自动恢复节点优先）"
+                )
+            }
         }
 
         // 2) OCR 兜底
         // 注意：微信小程序的 WebView 通常**不暴露**无障碍文本节点（实测节点数为 0），
         // 因此 OCR 兜底不是"备选"，而是这类页面的**主路径**。
-        RunLog.i("节点路径未解析出题目（原始文本 ${lines.size} 行），尝试 OCR")
+        RunLog.i(
+            when {
+                nodePathDisabled && lines.isEmpty() && nodeFailStreak >= NODE_FAIL_LIMIT ->
+                    "OCR 识别（节点路径已熔断）"
+                nodeDegenerate -> "节点快照退化（文本 ${lines.size} 行、选项=0），尝试 OCR"
+                else -> "节点路径未解析出题目（原始文本 ${lines.size} 行），尝试 OCR"
+            }
+        )
         // ScreenCapture 返回的已是软件位图（内部完成 HARDWARE→ARGB_8888 转换与缓存）
         val bitmap = withContext(Dispatchers.Main) { ScreenCapture.captureByAccessibility() }
         if (bitmap == null) {
@@ -82,18 +150,21 @@ class CaptureCoordinator(
                         "或在系统设置中重新开启无障碍服务。"
                 )
             }
-            return null
+            // OCR 不可用时回吐节点快照（可能为退化快照），保持主循环原有停滞保护行为
+            return fromNodes
         }
         screenshotUnavailableLogged = false
 
         // 调试：把 OCR 实际拿到的位图落盘（每次覆盖），供 adb run-as 拉取比对。
-        runCatching {
-            java.io.File(service.filesDir, "debug_capture.png").outputStream().use { out ->
-                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-            }
-        }
+        // ocr_v1.0 优化项5.3：PNG(100) 全屏编码同步耗时 30~80ms，压在采集热路径上
+        // 直接拖慢翻页响应——改为「同步浅拷贝（毫秒级 memcpy）+ IO 协程异步编码」。
+        // 必须拷贝：位图所有权在 ScreenCapture 缓存（新帧到达即 recycle 旧帧），
+        // 异步线程直接压缩原图会撞上 recycle。文件名与路径保持不变，取证流程零改动。
+        debugDumpFrame(bitmap)
 
         // OCR 识别加超时保护：引擎异常时不能把主循环卡死
+        var roiHit = false
+        var rowBandHit = false
         val snap = try {
             withTimeout(OcrTimeoutMs) {
                 // 手动识别区域（RecognitionRegion）：框外内容不参与识别。
@@ -114,7 +185,7 @@ class CaptureCoordinator(
                 val dy = if (crop != null) region!!.top else 0
                 val ocrLines = ocr.recognizeLines(srcBmp).let { ls ->
                     if (dx == 0 && dy == 0) ls
-                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }, it.height) }
                 }
 
                 // MIUI 小窗/分屏检测：此模式下注入点击会错位（实测点 B 选了 A），必须暂停点击。
@@ -146,7 +217,7 @@ class CaptureCoordinator(
                 if (filtered.size < ocrLines.size) {
                     RunLog.i("已剔除悬浮窗区域识别行 ${ocrLines.size - filtered.size} 条")
                 }
-                var snap = OcrScreenParser.parse(filtered)
+                var snap = OcrScreenParser.parse(filtered, anchorStemTopY)
 
                 // P0（docs/stall-loop-investigation.md）：题干正常但选项为 0——
                 // 超短选项（「一」「二」）/灰色低对比选项被主档 DB 漏检 →
@@ -155,7 +226,7 @@ class CaptureCoordinator(
                 // 单字符数字/笔画稀疏项是 det 弱区，「选项=2:[长文,5]」丢 6/7 就是这种半漏状态。
                 val cur = snap
                 if (cur != null && cur.stem.isNotBlank() && !cur.isSubmitScreen &&
-                    FlowPolicy.needsRoiRecovery(cur.options.map { it.text })
+                    FlowPolicy.needsRoiRecovery(cur.options.map { it.text }, cur.options.map { it.label })
                 ) {
                     val navTop = filtered
                         .filter { it.text.contains("试卷") || it.text.contains("上一") || it.text.contains("下一") }
@@ -175,19 +246,23 @@ class CaptureCoordinator(
                         val extra = PanelMask.filterOut(
                             ocr.recognizeOptionsRegion(srcBmp, roiTop, roiBottom).let { ls ->
                                 if (dx == 0 && dy == 0) ls
-                                else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                                else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }, it.height) }
                             }, PanelMask.activeBounds
                         )
-                        val retry = OcrScreenParser.parse(filtered + extra)
+                        val retry = OcrScreenParser.parse(filtered + extra, anchorStemTopY)
                         // 采纳条件：选项集只增不减（防 ROI 半程渲染帧反而给出更差结果覆盖主档）
                         if (retry != null && retry.options.isNotEmpty() &&
                             retry.options.size >= cur.options.size
                         ) {
                             if (retry.options.size > cur.options.size) {
                                 RunLog.i("选项区放大二次识别补齐 ${retry.options.size - cur.options.size} 个漏项（共 ${retry.options.size} 项，区域 y $yTop-$yBottom）")
+                                DefenseCounters.roiRestored.incrementAndGet()
+                                roiHit = true
                                 snap = retry
                             } else if (cur.options.isEmpty()) {
                                 RunLog.i("选项区放大二次识别恢复 ${retry.options.size} 个选项（区域 y $yTop-$yBottom）")
+                                DefenseCounters.roiRestored.incrementAndGet()
+                                roiHit = true
                                 snap = retry
                             }
                         }
@@ -230,7 +305,7 @@ class CaptureCoordinator(
                 // 对选项区做像素行投影找文本带 → 逐带直识（含对比度拉伸）→ 替换主档破行重解析。
                 val cur3 = snap
                 if (cur3 != null && cur3.stem.isNotBlank() && !cur3.isSubmitScreen &&
-                    FlowPolicy.needsRoiRecovery(cur3.options.map { it.text })
+                    FlowPolicy.needsRoiRecovery(cur3.options.map { it.text }, cur3.options.map { it.label })
                 ) {
                     val navTop3 = filtered
                         .filter { it.text.contains("试卷") || it.text.contains("上一") || it.text.contains("下一") }
@@ -246,14 +321,18 @@ class CaptureCoordinator(
                     if (yBottom3 - yTop3 >= 100) {
                         val scanTop = (yTop3 - dy).coerceIn(0, srcBmp.height - 40)
                         val scanBottom = (yBottom3 - dy).coerceIn(scanTop + 40, srcBmp.height - 1)
-                        // 实验最优几何：含字母标签（x≈140 起）、排除勾选圈、右至内容区
-                        val sx0 = (140 - dx).coerceIn(0, srcBmp.width - 100)
-                        val sx1 = (700 - dx).coerceIn(sx0 + 100, srcBmp.width - 20)
+                        // 实验最优几何：含字母标签、排除勾选圈、右至内容区。
+                        // ocr_v1.0 项2：横区比例化——140/700 为 1080p 实测值，按屏宽等比
+                        // （roundToInt 在 1080p 逐位复现 140/700），任意分辨率自适应。
+                        val projL = (bitmap.width * 140f / 1080f).roundToInt()
+                        val projR = (bitmap.width * 700f / 1080f).roundToInt()
+                        val sx0 = (projL - dx).coerceIn(0, srcBmp.width - 100)
+                        val sx1 = (projR - dx).coerceIn(sx0 + 100, srcBmp.width - 20)
                         val proj = PanelMask.filterOut(
                             runCatching { ocr.recognizeTextRowBands(srcBmp, sx0, scanTop, sx1, scanBottom) }
                                 .getOrDefault(emptyList()).let { ls ->
                                     if (dx == 0 && dy == 0) ls
-                                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }, it.height) }
                                 }, PanelMask.activeBounds
                         )
                         if (proj.isNotEmpty()) {
@@ -268,11 +347,13 @@ class CaptureCoordinator(
                                 bodyOf(l).isNotEmpty() && bodyOf(l).length >= bodyOf(p).length
                             }
                             val added = proj.filter { p -> kept.none { kotlin.math.abs(it.center.y - p.center.y) <= 30 } }
-                            val retry = OcrScreenParser.parse(kept + added)
+                            val retry = OcrScreenParser.parse(kept + added, anchorStemTopY)
                             val goodBefore = cur3.options.count { com.local.quizassist.core.TextNormalizer.normalizeOption(it.text).isNotEmpty() }
                             val goodAfter = retry?.options?.count { com.local.quizassist.core.TextNormalizer.normalizeOption(it.text).isNotEmpty() } ?: 0
                             if (retry != null && goodAfter > goodBefore) {
                                 RunLog.i("投影行带兜底恢复 ${added.size} 行：${(added + proj).map { it.text }.distinct()}")
+                                DefenseCounters.rowBandRestored.incrementAndGet()
+                                rowBandHit = true
                                 snap = retry
                             }
                         }
@@ -290,15 +371,16 @@ class CaptureCoordinator(
                     val extra = PanelMask.filterOut(
                         ocr.recognizeOptionsRegion(srcBmp, bandTop, srcBmp.height).let { ls ->
                             if (dx == 0 && dy == 0) ls
-                            else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                            else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }, it.height) }
                         }, PanelMask.activeBounds
                     )
                     if (extra.isNotEmpty()) {
-                        val retry = OcrScreenParser.parse(filtered + extra)
+                        val retry = OcrScreenParser.parse(filtered + extra, anchorStemTopY)
                         if (retry != null && retry.nextButtonCenter != null &&
                             retry.options.size >= cur4.options.size
                         ) {
                             RunLog.i("区域底带放大补识别恢复翻页坐标 (${retry.nextButtonCenter.x},${retry.nextButtonCenter.y})")
+                            DefenseCounters.navBandRestored.incrementAndGet()
                             snap = retry
                         }
                     }
@@ -320,13 +402,57 @@ class CaptureCoordinator(
             null
         }
         if (snap != null) {
+            lastSource = when {
+                roiHit -> "OCR+ROI补齐"
+                rowBandHit -> "OCR+投影行带"
+                else -> "OCR"
+            }
             ocrFallbackCount++
+            DefenseCounters.ocrFallback.incrementAndGet()
             RunLog.i("OCR 兜底成功：题干=${snap.stem.take(20)} 选项=${snap.options.size}")
         } else {
             RunLog.w("OCR 兜底未解析出题目结构")
         }
-        return snap
+        return snap ?: fromNodes
     }
 
-    fun close() = ocr.close()
+    /**
+     * ocr_v1.0 优化项5.3：调试帧异步落盘。
+     * 采集线程只做 copy（memcpy，毫秒级）；PNG 编码在 IO 协程完成。
+     * 上一帧还在编码时直接跳过本帧（帧循环 1~2s，编码 30~80ms，实际几乎不重叠），
+     * 保证任何时刻至多一个写盘任务与一份拷贝驻留。
+     */
+    private val debugScope = kotlinx.coroutines.CoroutineScope(
+        Dispatchers.IO + kotlinx.coroutines.SupervisorJob()
+    )
+    private val debugDumpInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun debugDumpFrame(bitmap: android.graphics.Bitmap) {
+        if (!debugDumpInFlight.compareAndSet(false, true)) return
+        val copy = runCatching {
+            bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+        }.getOrNull()
+        if (copy == null) {
+            debugDumpInFlight.set(false)
+            return
+        }
+        val file = java.io.File(service.filesDir, "debug_capture.png")
+        debugScope.launch {
+            try {
+                runCatching {
+                    file.outputStream().use { out ->
+                        copy.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                }
+            } finally {
+                runCatching { copy.recycle() }
+                debugDumpInFlight.set(false)
+            }
+        }
+    }
+
+    fun close() {
+        debugScope.cancel()
+        ocr.close()
+    }
 }

@@ -10,6 +10,7 @@ import com.local.quizassist.engine.NodeScreenParser
 import com.local.quizassist.engine.model.FlowDecision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,6 +58,13 @@ class M2EngineTest {
         assertTrue(snap.hasNextButton)
         // 「提交试卷」按钮每页常驻，不等于进入提交页（见 RealPageTest）
         assertFalse(snap.isSubmitScreen)
+    }
+
+    @Test
+    fun `小程序装饰文案不会被解析成题目`() {
+        // Android 17 新机实测：WebView 未暴露题目文本，仅采到胶囊菜单节点 [更多, 关闭]，
+        // 旧逻辑把「更多」当题干（选项=0）返回，导致 OCR 兜底永不触发、主循环空转。
+        assertNull(NodeScreenParser.parse(listOf("更多", "关闭")))
     }
 
     @Test
@@ -122,6 +130,22 @@ class M2EngineTest {
         )!!
         assertTrue(confirm.isSubmitScreen)
         assertTrue(decider.decide(confirm) is FlowDecision.StopAtSubmit)
+    }
+
+    @Test
+    fun `渲染自愈重采白名单-冲突类纳入且其余零改动`() {
+        // 既有两类：行为保持（兼容性验证）
+        assertTrue(FlowPolicy.isTransientRenderPause("屏幕未找到答案文字：30：2"))
+        assertTrue(FlowPolicy.isTransientRenderPause("题干命中 3 道相似题目，无法唯一确定"))
+        // 新增冲突类（真机 2026-12-02 q93：漏渲染行致模糊兜底撞车）
+        assertTrue(FlowPolicy.isTransientRenderPause("答案文字命中多个屏幕选项（歧义）"))
+        // 白名单外的 Pause 一律不重采：并框/窃取是帧内容问题，重采无益且拖慢暂停
+        assertFalse(FlowPolicy.isTransientRenderPause("疑似OCR并框：命中选项含其他选项文字（点击可能落错行），请人工点选正确选项"))
+        assertFalse(FlowPolicy.isTransientRenderPause("疑似误读错位：目标选项与题库其他选项完全相同（答案行可能未被读出），请人工点选正确选项"))
+        // 类别标签（日志追溯）
+        org.junit.Assert.assertEquals("冲突类", FlowPolicy.transientPauseKind("答案文字命中多个屏幕选项（歧义）"))
+        org.junit.Assert.assertEquals("缺字类", FlowPolicy.transientPauseKind("屏幕未找到答案文字：风险评价"))
+        org.junit.Assert.assertEquals("缺字类", FlowPolicy.transientPauseKind("题干命中 3 道相似题目"))
     }
 
     @Test

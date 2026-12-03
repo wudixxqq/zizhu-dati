@@ -420,6 +420,14 @@ object PpOcrCore {
             floatArrayOf(0f, 0f, dstW.toFloat(), 0f, dstW.toFloat(), p.imgH.toFloat(), 0f, p.imgH.toFloat()),
             floatArrayOf(quad[0], quad[1], quad[2], quad[3], quad[4], quad[5], quad[6], quad[7])
         )
+        // ocr_v1.0 项5.2：源框竖向高度 > imgH×1.5（2K 屏大字，缩到 48px 采样步长 >1px）时，
+        // 单点双线性会「漏采」2~3px 细横杠（走样断裂）——改用 4 邻域等权平均（近似 2×2 盒滤波）。
+        // 现机 1080p 行高 ≈40 < 72 不触发，主路径数值逐位不变（零回归前提）。
+        val srcH = max(
+            hypot((quad[0] - quad[6]).toDouble(), (quad[1] - quad[7]).toDouble()),
+            hypot((quad[2] - quad[4]).toDouble(), (quad[3] - quad[5]).toDouble())
+        ).toFloat()
+        val boxAvg = srcH > p.imgH * 1.5f
         for (y in 0 until p.imgH) {
             for (x in 0 until dstW) {
                 val d = h[6] * x + h[7] * y + 1.0
@@ -435,10 +443,15 @@ object PpOcrCore {
                 val p10 = argb[y1 * imgW + x0]; val p11 = argb[y1 * imgW + x1]
                 for (c in 0 until 3) {
                     val shift = if (c == 0) 0 else if (c == 1) 8 else 16
-                    val v = (((p00 shr shift) and 0xFF) * (1 - fx) * (1 - fy) +
-                        ((p01 shr shift) and 0xFF) * fx * (1 - fy) +
-                        ((p10 shr shift) and 0xFF) * (1 - fx) * fy +
-                        ((p11 shr shift) and 0xFF) * fx * fy) / 255f
+                    val v = if (boxAvg) {
+                        ((((p00 shr shift) and 0xFF) + ((p01 shr shift) and 0xFF) +
+                            ((p10 shr shift) and 0xFF) + ((p11 shr shift) and 0xFF)) / 4f) / 255f
+                    } else {
+                        (((p00 shr shift) and 0xFF) * (1 - fx) * (1 - fy) +
+                            ((p01 shr shift) and 0xFF) * fx * (1 - fy) +
+                            ((p10 shr shift) and 0xFF) * (1 - fx) * fy +
+                            ((p11 shr shift) and 0xFF) * fx * fy) / 255f
+                    }
                     out[c * p.imgH * dstW + y * dstW + x] = (v - 0.5f) / 0.5f
                 }
             }
@@ -541,27 +554,67 @@ object PpOcrCore {
     // ---------------- ROI 二次识别（P0：超短/低对比选项召回） ----------------
 
     /**
-     * 裁剪 [yTop, yBottom) 横带并最近邻放大 2 倍（像素复制）。
+     * 裁剪 [yTop, yBottom) 横带并放大 2 倍。
      * 超短选项（「一」「二」）缩放后笔画不足 1px 导致 DB 漏检——
      * 局部放大让笔画翻倍、概率回升，配合降阈值档恢复召回（docs/stall-loop-investigation.md）。
+     *
+     * ocr_v1.0 项5.1：`bilinear=true` 时改用半像素对齐双线性插值（平滑锯齿台阶），
+     * 默认 false 保持最近邻复制（笔画端点锐利，DB 训练分布更近）——默认值以夹具 A/B
+     * 实验结果为准（RoiUpscaleAbTest）。
      * @return (放大后像素, 新宽, 新高)，区域过小返回 null
      */
-    fun cropUpscale2x(argb: IntArray, imgW: Int, imgH: Int, yTop: Int, yBottom: Int): Triple<IntArray, Int, Int>? {
+    fun cropUpscale2x(
+        argb: IntArray, imgW: Int, imgH: Int, yTop: Int, yBottom: Int,
+        bilinear: Boolean = false
+    ): Triple<IntArray, Int, Int>? {
         val y0 = yTop.coerceIn(0, imgH - 1)
         val y1 = yBottom.coerceIn(y0 + 1, imgH)
         val rh = y1 - y0
         if (rh < 40) return null
         val ow = imgW * 2
         val out = IntArray(ow * rh * 2)
-        for (y in 0 until rh) {
-            val srcRow = (y0 + y) * imgW
-            val r0 = (y * 2) * ow
-            val r1 = r0 + ow
-            for (x in 0 until imgW) {
-                val p = argb[srcRow + x]
-                val x2 = x * 2
-                out[r0 + x2] = p; out[r0 + x2 + 1] = p
-                out[r1 + x2] = p; out[r1 + x2 + 1] = p
+        if (!bilinear) {
+            for (y in 0 until rh) {
+                val srcRow = (y0 + y) * imgW
+                val r0 = (y * 2) * ow
+                val r1 = r0 + ow
+                for (x in 0 until imgW) {
+                    val p = argb[srcRow + x]
+                    val x2 = x * 2
+                    out[r0 + x2] = p; out[r0 + x2 + 1] = p
+                    out[r1 + x2] = p; out[r1 + x2 + 1] = p
+                }
+            }
+        } else {
+            for (oy in 0 until rh * 2) {
+                val sy = ((oy + 0.5f) * 0.5f - 0.5f).coerceIn(0f, (rh - 1).toFloat())
+                val ya = sy.toInt().coerceIn(0, rh - 1)
+                val yb = min(ya + 1, rh - 1)
+                val fy = sy - ya
+                val rowA = (y0 + ya) * imgW
+                val rowB = (y0 + yb) * imgW
+                val r0 = oy * ow
+                for (ox in 0 until ow) {
+                    val sx = ((ox + 0.5f) * 0.5f - 0.5f).coerceIn(0f, (imgW - 1).toFloat())
+                    val xa = sx.toInt().coerceIn(0, imgW - 1)
+                    val xb = min(xa + 1, imgW - 1)
+                    val fx = sx - xa
+                    val pa = argb[rowA + xa]; val pb = argb[rowA + xb]
+                    val pc = argb[rowB + xa]; val pd = argb[rowB + xb]
+                    val w00 = (1 - fx) * (1 - fy); val w01 = fx * (1 - fy)
+                    val w10 = (1 - fx) * fy; val w11 = fx * fy
+                    var res = (pa ushr 24) shl 24 and 0xFF000000.toInt()
+                    for (shift in 0..16 step 8) {
+                        // 通道线性插值（定点化避免逐像素浮点分配热点——此处 float 运算量小直算即可）
+                        val v = (((pa shr shift) and 0xFF) * w00 + ((pb shr shift) and 0xFF) * w01 +
+                            ((pc shr shift) and 0xFF) * w10 + ((pd shr shift) and 0xFF) * w11)
+                            .toInt().coerceIn(0, 255)
+                        res = res or (v shl shift)
+                    }
+                    // alpha 通道：取最近邻源像素的 alpha（截图全不透明，保原值即可）
+                    res = res or (pa and 0xFF000000.toInt())
+                    out[r0 + ox] = res
+                }
             }
         }
         return Triple(out, ow, rh * 2)

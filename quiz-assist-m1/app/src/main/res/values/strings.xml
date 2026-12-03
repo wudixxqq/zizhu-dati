@@ -22,9 +22,9 @@
     <string name="importing">导入中…</string>
     <string name="btn_start_practice">开始练习（显示悬浮窗控制面板）</string>
     <string name="overlay_required">需要悬浮窗权限才能显示控制面板，请在系统设置中开启「显示在其他应用上层」</string>
-    <string name="practice_started">控制面板已显示，请切到微信小程序「在线练习」页面</string>
+    <string name="practice_started">控制面板已在顶部显示，切到小程序后点面板「开始」答题</string>
 
-    <string name="usage_hint">3. 打开微信小程序「在线练习」页面，回到本应用点「开始练习」即可。\n匹配歧义时会自动暂停等待人工确认。</string>
+    <string name="usage_hint">3. 打开微信小程序「在线练习」页面，回到本应用点「开始练习」唤出悬浮面板，\n再点面板上的「开始」按钮才会自动答题（不会自动开始）。匹配歧义时会自动暂停等待人工确认。</string>
 
     <!-- 悬浮窗 -->
     <string name="floating_title">QuizAssist</string>
@@ -33,6 +33,7 @@
     <string name="btn_resume">继续</string>
     <string name="btn_pause">暂停</string>
     <string name="btn_stop">停止</string>
+    <string name="btn_close">关闭</string>
     <string name="state_idle">空闲</string>
 
     <!-- 未收录题 -->
@@ -46,6 +47,7 @@
     <string name="btn_view_unmatched">查看未收录题</string>
     <string name="btn_dump_nodes">抓取当前页面节点（调试）</string>
     <string name="dump_done">已保存到 %1$s</string>
-    <string name="btn_diagnose">导出诊断报告（排查问题用）</string>
-    <string name="diagnose_done">诊断报告已保存到 %1$s</string>
+    <string name="btn_diagnose">分享诊断报告</string>
+    <string name="share_diagnostics_title">分享诊断报告</string>
+    <string name="share_failed">分享失败：%1$s</string>
 </resources>

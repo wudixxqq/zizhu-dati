@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- debug 构建：显示节点抓取等调试入口 -->
+    <bool name="show_debug_tools">true</bool>
+</resources>

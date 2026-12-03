@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- debug 源集专属清单：仅 debug 构建参与合并，release 产物完全不含以下组件。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!--
+            OCR 引擎探针（调试工具，2026-11-29 移出主清单）：
+            adb 启动对指定图片跑一次 PP-OCR 并落地 ocr_probe.txt，是真机识别排查的入口。
+            原声明带 LAUNCHER 过滤器 → release 桌面会多出「OCR 探针」图标且可被外部拉起，
+            故整组（类 + 布局 + 声明）迁入 debug 源集，正式包不再打包。
+        -->
+        <activity
+            android:name=".ui.OcrProbeActivity"
+            android:exported="true"
+            android:label="OCR 探针">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

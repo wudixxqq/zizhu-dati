@@ -33,6 +33,7 @@ class PracticeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         practiceSession = PracticeSession(this).also { it.attachService(this) }
     }
 
@@ -43,13 +44,17 @@ class PracticeService : Service() {
         try {
             when (intent?.action) {
                 ACTION_START -> {
-                    // 真正开始答题：显示控制面板 + 启动主循环
+                    // 2026-11-30 移除自动开始答题：主界面入口只负责唤出控制面板，
+                    // 答题必须由用户在面板上手动点「开始」触发（panelCallbacks.onStart）。
+                    // EXTRA_AUTO 仅供 adb 无人值守回归（am start ... --ez auto true）保留直启通道。
                     if (Settings.canDrawOverlays(this)) {
                         practiceSession.showPanel()
                     } else {
-                        Log.w(TAG, "缺少悬浮窗权限，控制面板不可用（练习仍会启动）")
+                        Log.w(TAG, "缺少悬浮窗权限，控制面板不可用")
                     }
-                    practiceSession.startPractice()
+                    if (intent?.getBooleanExtra(EXTRA_AUTO, false) == true) {
+                        practiceSession.startPractice()
+                    }
                 }
                 ACTION_SHOW_PANEL -> {
                     if (Settings.canDrawOverlays(this)) {
@@ -99,24 +104,41 @@ class PracticeService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        instance = null
         runCatching { practiceSession.stopPractice() }
         super.onDestroy()
     }
 
-    /** 写本地崩溃日志，供 adb 拉取排查 */
+    /** 写本地崩溃日志（环形上限，与 RunLog 同策略防无限膨胀），供 adb 拉取排查 */
     private fun crashLog(message: String) {
         runCatching {
-            java.io.File(filesDir, "crash_log.txt").appendText(
-                "${System.currentTimeMillis()} $message\n"
-            )
+            val f = java.io.File(filesDir, "crash_log.txt")
+            f.appendText("${System.currentTimeMillis()} $message\n")
+            val lines = runCatching { f.readLines() }.getOrDefault(emptyList())
+            if (lines.size > CRASH_LOG_MAX_LINES) {
+                f.writeText(lines.takeLast(CRASH_LOG_MAX_LINES).joinToString("\n") + "\n")
+            }
         }
     }
 
     companion object {
         private const val TAG = "PracticeService"
         const val ACTION_SHOW_PANEL = "com.local.quizassist.action.SHOW_PANEL"
-        /** 启动练习（显示面板 + 启动主循环） */
+        /** 启动练习：仅显示面板；答题由面板「开始」按钮手动触发 */
         const val ACTION_START = "com.local.quizassist.action.START"
         const val ACTION_STOP = "com.local.quizassist.action.STOP"
+        /** adb 回归专用：唤出面板的同时直接启动主循环（跳过手动「开始」） */
+        const val EXTRA_AUTO = "auto"
+
+        /**
+         * 服务存活标志（诊断报告 P1）：替代已过时的 ActivityManager.getRunningServices
+         * ——API 26+ 起该 API 只保证返回本进程服务且逐步失效，自持标志最可靠。
+         */
+        @Volatile
+        private var instance: PracticeService? = null
+        fun isAlive(): Boolean = instance != null
+
+        /** 崩溃日志环形上限（行）：只追加会无限膨胀，超限裁剪保留末尾 */
+        private const val CRASH_LOG_MAX_LINES = 500
     }
 }

@@ -25,15 +25,18 @@ import com.local.quizassist.engine.model.QuizStats
 /**
  * M4 悬浮窗控制面板：开始 / 暂停 / 停止 / 实时状态。
  *
- * 合规：停止按钮即时生效（主循环每步检查标志）；
- * 窗口可拖动，避免遮挡小程序题目区（默认靠右下）。
+ * 合规：停止按钮即时生效（主循环每步检查标志）；答题仅由「开始」按钮手动触发（无自动开始）。
+ * 定位：默认贴顶水平居中（TYPE_APPLICATION_OVERLAY 恒在最上层，不被其他窗口遮挡），可自由拖动。
+ * 状态高亮：运行=开始绿 / 暂停=暂停黄 / 停止=停止红，由 FlowState 单一驱动（见 applyButtonHighlight）。
  *
- * 可缩放（2026-11-29）：
+ * 可缩放（2026-11-29；2026-12-02 顶部行改版）：
  * · 右下角标准对角线抓手（float_resize_handle），拖拽**同时**调整宽高，实时生效；
  * · 窗口尺寸由 wrap_content 改为**显式像素宽高**（抓手拖拽是尺寸的唯一来源）；
- * · 用户未接管时尺寸跟随内容（保留改造前观感），拖过抓手后完全由用户接管；
- * · 内部自适应：左列 width=0dp+weight=1 跟随窗口宽度换行（变窄换行、变宽铺开）；
- *   统计行数按剩余高度自适应；提示区 ScrollView 兜底 → 内容永不截断/溢出。
+ * · 未接管时保持固定默认尺寸（横向最大可用 × 纵向 425px），拖过抓手后由用户接管；
+ * · 按钮行与状态文字同排（顶部行），**永不换行**：空间不足压缩状态文字（weight=1 + ellipsize），
+ *   宽度下限 300dp 由按钮行结构尺寸反推（见 PanelResize.MIN_WIDTH_DP）；
+ * · 统计/提示区整宽铺开：统计行数按剩余高度自适应；提示区 ScrollView 兜底 → 内容永不截断/溢出；
+ * · 抓手与顶部行的纵向净空由高度下限 150dp 保证（抓手顶边 118dp > 顶部行底边 40dp）。
  */
 @SuppressLint("InflateParams")
 class FloatingPanel(
@@ -47,6 +50,8 @@ class FloatingPanel(
         fun onStop()
         /** 手动识别区域三态切换（关↔编辑↔锁定） */
         fun onRegionToggle()
+        /** 关闭：收起悬浮窗并退出程序 */
+        fun onClose()
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -54,7 +59,6 @@ class FloatingPanel(
 
     private var rootView: View? = null
     private var contentView: View? = null
-    private var buttonsView: View? = null
     private var alertBox: View? = null
     private var alertInner: View? = null
     private var handleView: View? = null
@@ -62,9 +66,16 @@ class FloatingPanel(
     private var statsText: TextView? = null
     private var startButton: Button? = null
     private var pauseButton: Button? = null
+    private var stopButton: Button? = null
     private var alertStem: TextView? = null
     private var alertAnswer: TextView? = null
     private var regionButton: Button? = null
+    private var closeButton: Button? = null
+
+    /** 三按钮主题默认着色（show 时捕获）——状态高亮撤销时精确还原，不硬编码样式 */
+    private var defaultTintStart: android.content.res.ColorStateList? = null
+    private var defaultTintPause: android.content.res.ColorStateList? = null
+    private var defaultTintStop: android.content.res.ColorStateList? = null
 
     private var layoutParams: WindowManager.LayoutParams? = null
 
@@ -77,9 +88,6 @@ class FloatingPanel(
      * 用于「统计区让位」的计算（提示区优先保证完整可读）。
      */
     private var alertNaturalHeight = 0
-
-    /** 按钮列自然高度（px）：首次显示时测一次并缓存（布局外测量，不干扰布局） */
-    private var buttonsNaturalHeight = 0
 
     /** 上报面板实际边界（显示后与拖动时调用） */
     private fun reportBounds(view: View) {
@@ -97,28 +105,17 @@ class FloatingPanel(
     /**
      * 定时刷新边界：view.post 在窗口首次布局前执行会拿到 0×0，
      * 所以显示期间周期性重报，保证遮罩始终有效。
-     * 首次布局后把面板放到右下角（避开题目区），之后用户可自由拖动。
+     * 首次布局后把面板放到**顶部居中**（2026-11-30 需求：默认屏幕最上方，不遮题目区），
+     * 之后用户可自由拖动。
      */
     private val boundsRefresher = object : Runnable {
         override fun run() {
-            rootView?.let { v ->
-                if (!positioned) {
-                    positioned = true
-                    layoutParams?.let { lp ->
-                        val dm = context.resources.displayMetrics
-                        lp.x = (dm.widthPixels - v.width - 16).coerceAtLeast(0)
-                        lp.y = (dm.heightPixels - v.height - 220).coerceAtLeast(0)
-                        runCatching { windowManager.updateViewLayout(v, lp) }
-                    }
-                }
-                reportBounds(v)
-            }
+            // 默认尺寸/位置已在 show() 里按确定性像素规范设好（不依赖首次布局后的视图宽高），
+            // 这里只需周期性重报面板边界供 OCR 遮罩使用。
+            rootView?.let { reportBounds(it) }
             handler.postDelayed(this, 2000)
         }
     }
-
-    /** 是否已完成首次定位（放到右下角） */
-    private var positioned = false
 
     /** 拖动基准点（增量式计算位移） */
     private var lastRawX = 0f
@@ -144,7 +141,6 @@ class FloatingPanel(
         val view = LayoutInflater.from(context).inflate(R.layout.view_floating_panel, null)
         rootView = view
         contentView = view.findViewById(R.id.float_content)
-        buttonsView = view.findViewById(R.id.float_buttons)
         alertBox = view.findViewById(R.id.float_alert)
         alertInner = view.findViewById(R.id.float_alert_inner)
         handleView = view.findViewById(R.id.float_resize_handle)
@@ -152,22 +148,22 @@ class FloatingPanel(
         statsText = view.findViewById(R.id.float_stats)
         startButton = view.findViewById(R.id.float_start)
         pauseButton = view.findViewById(R.id.float_pause)
+        stopButton = view.findViewById(R.id.float_stop)
+        defaultTintStart = startButton?.backgroundTintList
+        defaultTintPause = pauseButton?.backgroundTintList
+        defaultTintStop = stopButton?.backgroundTintList
         alertStem = view.findViewById(R.id.float_alert_stem)
         alertAnswer = view.findViewById(R.id.float_alert_answer)
         regionButton = view.findViewById<Button>(R.id.float_region).apply {
             setOnClickListener { callbacks.onRegionToggle() }
         }
+        closeButton = view.findViewById<Button>(R.id.float_close).apply {
+            setOnClickListener { callbacks.onClose() }
+        }
         updateRegionMode(com.local.quizassist.engine.RecognitionRegion.mode)
 
         val dm = context.resources.displayMetrics
         val margin = dp(PanelResize.SCREEN_MARGIN_DP)
-        val maxWidth = dm.widthPixels - margin * 2
-        val maxHeight = dm.heightPixels - margin * 2
-
-        // 初始尺寸：按内容自然尺寸（等价改造前 wrap_content 面板），显式像素宽高
-        val natural = naturalSize()
-        val initialWidth = PanelResize.clampSize(natural.width, dp(PanelResize.MIN_WIDTH_DP), maxWidth)
-        val initialHeight = PanelResize.clampSize(natural.height, dp(PanelResize.MIN_HEIGHT_DP), maxHeight)
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -175,9 +171,14 @@ class FloatingPanel(
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+        // 默认尺寸规范（2026-11-30）：贴顶 y=0 无间隙、横向最大可用、纵向固定 425px。
+        // 尺寸与内容测量解耦——修复「统计/提示文字变短 → 面板异常缩小」。
+        val def = PanelResize.defaultSize(
+            dm.widthPixels, dm.heightPixels, DEFAULT_HEIGHT_PX, margin, dp(PanelResize.MIN_HEIGHT_DP)
+        )
         layoutParams = WindowManager.LayoutParams(
-            initialWidth,
-            initialHeight,
+            def.width,
+            def.height,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
@@ -185,8 +186,8 @@ class FloatingPanel(
             // 必须用 TOP|START（绝对坐标）：原先用 BOTTOM|END 时 x/y 是「距右/下边缘的偏移」，
             // 却写入了屏幕绝对坐标 → 往左拖面板反而往右走（真机实测）。
             gravity = Gravity.TOP or Gravity.START
-            x = 16
-            y = 160
+            x = def.x
+            y = def.y
         }
 
         startButton?.setOnClickListener {
@@ -197,7 +198,7 @@ class FloatingPanel(
         pauseButton?.setOnClickListener {
             if (isPaused) callbacks.onResume() else callbacks.onPause()
         }
-        view.findViewById<Button>(R.id.float_stop).setOnClickListener {
+        stopButton?.setOnClickListener {
             callbacks.onStop()
         }
         // 拖动：增量式跟随（dx/dy 累加），丢失个别 MOVE 事件也不会跳变
@@ -282,22 +283,20 @@ class FloatingPanel(
         var changed = false
 
         if (!userResized) {
-            // 内容驱动：尺寸跟随内容（与改造前 wrap_content 一致）
-            val natural = naturalSize()
-            val targetW = PanelResize.clampSize(
-                natural.width, dp(PanelResize.MIN_WIDTH_DP), dm.widthPixels - margin * 2
+            // 未接管时保持默认规范尺寸（横向最大可用 × 纵向固定 425px）——与内容测量解耦，
+            // 杜绝「文字变短 → 面板异常缩小」。defaultSize 是屏幕尺寸的确定函数，重算稳定不震荡。
+            // **只校正尺寸，绝不碰 x/y**：位置归拖拽管，几何同步拉位置会毁掉用户拖放结果。
+            val def = PanelResize.defaultSize(
+                dm.widthPixels, dm.heightPixels, DEFAULT_HEIGHT_PX, margin, dp(PanelResize.MIN_HEIGHT_DP)
             )
-            val targetH = PanelResize.clampSize(
-                natural.height, dp(PanelResize.MIN_HEIGHT_DP), dm.heightPixels - margin * 2
-            )
-            if (targetW != lp.width || targetH != lp.height) {
-                lp.width = targetW
-                lp.height = targetH
+            if (lp.width != def.width || lp.height != def.height) {
+                lp.width = def.width
+                lp.height = def.height
                 changed = true
             }
         }
 
-        // 统计行数自适应（只依赖窗口尺寸 + 状态行/提示区高度，不依赖统计行自身 → 不会自激）
+        // 统计行数自适应（只依赖窗口尺寸 + 顶部行/提示区高度，不依赖统计行自身 → 不会自激）
         val lines = adaptiveStatsLines(lp.width, lp.height)
         if (statsText?.maxLines != lines) {
             statsText?.maxLines = lines
@@ -309,9 +308,9 @@ class FloatingPanel(
     }
 
     /**
-     * 拖拽调整尺寸：宽高同步实时变化。
-     * 尺寸钳制在 [最小值, 最大值] 内，窗口整体始终留在屏幕内。
-     * 用户接管后窗口不再随内容自动变化；提示区内容靠 ScrollView 滚动展示，绝不截断。
+     * 拖拽调整尺寸：宽高同步实时变化，单档下限见 PanelResize。
+     * 窗口整体始终留在屏幕内；用户接管后窗口不再随内容自动变化；
+     * 提示区内容靠 ScrollView 滚动展示，绝不截断。
      */
     private fun applyResize(dx: Int, dy: Int) {
         val v = rootView ?: return
@@ -336,90 +335,11 @@ class FloatingPanel(
 
     // ---------------- 内部尺寸计算 ----------------
 
-    /** 内容自然尺寸（改造前 wrap_content 面板的等价物） */
-    private data class NaturalSize(val width: Int, val height: Int)
-
     /**
-     * 内容自然尺寸（纯计算，不触碰任何视图属性）。
-     *
-     * · 宽度：文本按 Paint 量出的自然宽度取最大（上限 = 屏宽 - 按钮区 - 间距），
-     *   加按钮列与间距、内边距；
-     * · 高度：状态行 + 统计行（按最小行数计，与统计行自适应解耦）+ 提示区自然高度，
-     *   与按钮列高度取大者，再加上下内边距。
-     *
-     * 刻意**不使用 View.measure()**：那会改写子视图的测量缓存，
-     * 在布局过程中调用会与布局互相触发（死循环）。
+     * 顶部行高度（px）：状态文字行高与按钮行高（30dp）取大者。
+     * 纯算术（不调用 View.measure，避免布局过程互相触发）。
      */
-    private fun naturalSize(): NaturalSize {
-        val content = contentView ?: return NaturalSize(dp(240f), dp(190f))
-        val capPx = textCapPx()
-
-        var infoWidth = 0
-        listOf(statusText, statsText).forEach { tv ->
-            infoWidth = maxOf(infoWidth, naturalTextWidth(tv, capPx))
-        }
-        if (alertBox?.visibility == View.VISIBLE) {
-            listOf(alertStem, alertAnswer).forEach { tv ->
-                infoWidth = maxOf(infoWidth, naturalTextWidth(tv, capPx))
-            }
-        }
-        val statusH = lineHeightOf(statusText)
-        val statsH = MIN_STATS_LINES * lineHeightOf(statsText)
-        val infoH = PanelLayout.contentHeight(
-            statusHeight = statusH,
-            statsHeight = statsH,
-            statsMargin = topMarginOf(statsText),
-            alertHeight = alertNaturalHeight,
-            alertMargin = if (alertBox?.visibility == View.VISIBLE) topMarginOf(alertBox) else 0,
-            paddingTop = 0,
-            paddingBottom = 0
-        )
-        val buttonsH = buttonsColumnHeight()
-        val width = PanelLayout.naturalWidth(
-            infoWidth = infoWidth,
-            buttonsWidth = BUTTONS_WIDTH_DP.let { dp(it) },
-            gap = leftMarginOf(buttonsView),
-            paddingLeft = content.paddingLeft,
-            paddingRight = content.paddingRight
-        )
-        val height = PanelLayout.naturalHeight(
-            infoHeight = infoH,
-            buttonsHeight = buttonsH,
-            paddingTop = content.paddingTop,
-            paddingBottom = content.paddingBottom
-        )
-        return NaturalSize(width, height)
-    }
-
-    /** 文本的自然宽度（按行拆分取最长行，上限 capPx）——用 Paint 量，不触碰视图 */
-    private fun naturalTextWidth(tv: TextView?, capPx: Int): Int {
-        if (tv == null) return 0
-        val text = tv.text?.toString().orEmpty()
-        if (text.isEmpty()) return 0
-        var widest = 0f
-        text.split('\n').forEach { line ->
-            widest = maxOf(widest, tv.paint.measureText(line))
-        }
-        return widest.toInt().coerceAtMost(capPx)
-    }
-
-    /** 按钮列自然高度（4 个按钮 + 间距）：首次显示时测一次并缓存 */
-    private fun buttonsColumnHeight(): Int {
-        if (buttonsNaturalHeight > 0) return buttonsNaturalHeight
-        val buttons = buttonsView ?: return 0
-        buttons.measure(
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        )
-        buttonsNaturalHeight = buttons.measuredHeight
-        return buttonsNaturalHeight
-    }
-
-    /** 文本宽度上限：屏宽 - 按钮区 - 间距（与改造前 runtime maxWidth 规则一致） */
-    private fun textCapPx(): Int {
-        val dm = context.resources.displayMetrics
-        return ((dm.widthPixels / dm.density - 140f).coerceAtLeast(100f) * dm.density).toInt()
-    }
+    private fun topRowHeight(): Int = maxOf(lineHeightOf(statusText), dp(TOP_ROW_BUTTON_HEIGHT_DP))
 
     /** 文本行高（px）：优先用 TextView 自身的 lineHeight，回退到 Paint 度量 */
     private fun lineHeightOf(tv: TextView?): Int {
@@ -433,7 +353,7 @@ class FloatingPanel(
     /**
      * 统计行数自适应：按窗口剩余高度算出能显示多少行。
      * 提示区优先保留（答案完整可读），剩余高度才给统计区。
-     * 只依赖窗口尺寸 + 状态行/提示区高度，**不依赖统计行自身高度** → 不会自激。
+     * 只依赖窗口尺寸 + 顶部行/提示区高度，**不依赖统计行自身高度** → 不会自激。
      */
     private fun adaptiveStatsLines(windowWidth: Int, windowHeight: Int): Int {
         val tv = statsText ?: return MIN_STATS_LINES
@@ -442,7 +362,7 @@ class FloatingPanel(
         if (lineHeight <= 0) return MIN_STATS_LINES
 
         val inner = (windowHeight - content.paddingTop - content.paddingBottom).coerceAtLeast(0)
-        val statusH = lineHeightOf(statusText)
+        val rowH = topRowHeight()
         val statsMargin = topMarginOf(statsText)
         val alertH = if (alertBox?.visibility == View.VISIBLE) {
             topMarginOf(alertBox) + alertNaturalHeight
@@ -451,7 +371,7 @@ class FloatingPanel(
         }
         return PanelLayout.statsLines(
             innerHeight = inner,
-            statusHeight = statusH,
+            statusHeight = rowH,
             statsMargin = statsMargin,
             alertHeight = alertH,
             lineHeight = lineHeight,
@@ -460,14 +380,26 @@ class FloatingPanel(
         )
     }
 
-    private fun leftMarginOf(view: View?): Int =
-        (view?.layoutParams as? ViewGroup.MarginLayoutParams)?.leftMargin ?: 0
-
     private fun topMarginOf(view: View?): Int =
         (view?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0
 
     private fun dp(value: Float): Int =
         (value * context.resources.displayMetrics.density).toInt()
+
+    /**
+     * 按钮状态高亮（2026-11-30）：运行态→「开始」绿；暂停→「暂停」黄；停止→「停止」红。
+     * 唯一事实来源是 FlowState（controller 的 setState 事件驱动），非点击事件本身——
+     * 启动失败（如无障碍未连接）不会有状态事件，按钮不会误亮；
+     * 每次全量重设三个按钮（非本次高亮者还原为 show 时捕获的默认着色），
+     * 任意状态切换都不残留 → 无样式冲突。
+     */
+    private fun applyButtonHighlight(state: FlowState) {
+        val running = state == FlowState.CAPTURING || state == FlowState.PARSING ||
+            state == FlowState.MATCHING || state == FlowState.CLICKING || state == FlowState.TURNING
+        startButton?.backgroundTintList = if (running) TINT_RUNNING else defaultTintStart
+        pauseButton?.backgroundTintList = if (state == FlowState.PAUSED) TINT_PAUSED else defaultTintPause
+        stopButton?.backgroundTintList = if (state == FlowState.STOPPED) TINT_STOPPED else defaultTintStop
+    }
 
     fun hide() {
         handler.removeCallbacks(boundsRefresher)
@@ -475,10 +407,14 @@ class FloatingPanel(
         rootView?.let { runCatching { windowManager.removeView(it) } }
         rootView = null
         contentView = null
-        buttonsView = null
         alertBox = null
         alertInner = null
         handleView = null
+        stopButton = null
+        closeButton = null
+        defaultTintStart = null
+        defaultTintPause = null
+        defaultTintStop = null
         userResized = false
         alertNaturalHeight = 0
         PanelMask.activeBounds = null
@@ -504,6 +440,8 @@ class FloatingPanel(
             } else {
                 context.getString(R.string.btn_pause)
             }
+            // 按钮状态高亮（运行=绿/暂停=黄/停止=红，唯一事实来源 FlowState）
+            applyButtonHighlight(state)
             // 恢复运行（非暂停态）→ 异常提示区自动收起
             if (state != FlowState.PAUSED) {
                 alertBox?.visibility = View.GONE
@@ -633,6 +571,25 @@ class FloatingPanel(
         }
     }
 
+    /**
+     * 运行态第二行 = 题干预览 + 答案预览。答案段用绿色（与异常提示区答案同色 #7CD97C），
+     * 仅给「｜答案：…」这一段套色，题干/统计文字保持原色不变。
+     */
+    fun updateStatsWithAnswer(stats: QuizStats, stemPreview: String, answer: String) {
+        handler.post {
+            val head = "${stats}\n${AlertText.stem(stemPreview)}｜"
+            val tail = "答案：${answer.take(60)}"
+            val sb = android.text.SpannableString(head + tail)
+            sb.setSpan(
+                android.text.style.ForegroundColorSpan(ANSWER_GREEN),
+                head.length, sb.length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            statsText?.text = sb
+            syncGeometryAsync()
+        }
+    }
+
     companion object {
         /** 统计行数下限（与改造前的 maxLines=3 保持一致） */
         private const val MIN_STATS_LINES = 3
@@ -640,7 +597,21 @@ class FloatingPanel(
         /** 统计行数上限（防止超长统计把面板撑得过高） */
         private const val MAX_STATS_LINES = 12
 
-        /** 按钮列宽度（dp）——布局里固定 74dp */
-        private const val BUTTONS_WIDTH_DP = 74f
+        /** 顶部行按钮高度（dp）——与布局 XML 的 30dp 保持一致，统计行自适应按此预留 */
+        private const val TOP_ROW_BUTTON_HEIGHT_DP = 30f
+
+        /** 默认窗口高度（px，需求指定固定 425px）；横向宽度取屏幕最大可用值 */
+        private const val DEFAULT_HEIGHT_PX = 425
+
+        /** 状态高亮色：运行=绿 / 暂停=黄 / 停止=红（Material 500 系，深色底上对比充足） */
+        val TINT_RUNNING: android.content.res.ColorStateList =
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#43A047"))
+        val TINT_PAUSED: android.content.res.ColorStateList =
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#F9A825"))
+        val TINT_STOPPED: android.content.res.ColorStateList =
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#E53935"))
+
+        /** 运行态答案预览绿色（与异常提示区答案同色） */
+        private val ANSWER_GREEN = android.graphics.Color.parseColor("#7CD97C")
     }
 }

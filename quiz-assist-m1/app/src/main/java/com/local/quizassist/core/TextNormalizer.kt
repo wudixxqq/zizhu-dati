@@ -17,9 +17,30 @@ object TextNormalizer {
 
     private val leadingNumber = Regex("^\\s*\\d+\\s*[.、．,，:：)）]\\s*")
 
+    /**
+     * 优化项2（题干匹配 v3.0）：高频 UI 题型标签前缀剥离（两侧同口径——
+     * 题库题干与 OCR 题干走同一入口，无需 DB 迁移；normalizedStem 列仅导入去重使用）。
+     *
+     * 真机 L4 根因：屏幕题型标签被 OCR 并进题干行首（如「★[单选] 12. …」），
+     * 归一化剥符号后「单选」二字与题号数字残留 6+ 个无关字符，锚定通道被击穿。
+     *
+     * 保守边界（防误伤真实题干）：
+     * - 括号形态必须成对：`[单选题]` `（多选）` `【判断】`（前导 ★ 等非字母数字符号一并吃掉）；
+     * - 裸形态必须后跟分隔符：「单选题：」「必答题、」剥，「判断题的答题时限」「判断火场方向」
+     *   这类以「判断」开头的正常题干**不剥**（后跟汉字即不命中）。
+     */
+    private val leadingTypeLabel = Regex(
+        "^[^\\p{L}\\p{Nd}]*[【\\[（(]\\s*(?:单选|多选|判断|必答)(?:题)?\\s*[】\\])）][\\s:：、.。]*" +
+            "|^(?:单选|多选|判断|必答)题?[\\s:：、.。]+"
+    )
+
     fun normalize(raw: String): String {
         var s = raw.trim()
+        // 去题号**前**剥一次：「[单选题] 12.题干」
+        s = s.replace(leadingTypeLabel, "")
         s = s.replace(leadingNumber, "")
+        // 去题号**后**再剥一次：「12.单选题：题干」
+        s = s.replace(leadingTypeLabel, "")
         return normalizeBody(s)
     }
 

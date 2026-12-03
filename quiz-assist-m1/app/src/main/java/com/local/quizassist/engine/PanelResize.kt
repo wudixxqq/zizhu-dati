@@ -5,24 +5,31 @@ package com.local.quizassist.engine
  *
  * 面板尺寸有两个来源：
  * ① 用户拖拽右下角手柄给出的**目标尺寸**（显式像素宽高）；
- * ② **内容自然高度**（状态行 / 统计行 / 异常提示区实际占位）。
+ * ② **内容自然高度**（顶部行 / 统计行 / 异常提示区实际占位）。
  *
  * 最终高度取二者较大值——高度永远不小于内容，否则文字会被裁掉（内容溢出）。
- * 宽度固定为用户目标宽度，文本在列宽内自动换行（不横向溢出）。
+ * 宽度固定为用户目标宽度，统计/提示文本在窗口宽度内自动换行（不横向溢出）。
+ *
+ * 单档最小尺寸（2026-12-02 顶部行改版）：按钮行与状态文字同排且**绝不换行**，
+ * 宽度下限即按钮行的结构下限（见 [MIN_WIDTH_DP] 推导）；不再有竖排/网格两档，
+ * 档位切换逻辑（原 useGrid / columnCount）已随布局移除。
  */
 object PanelResize {
 
     /**
-     * 最小宽度（dp）：按钮列 74dp + 列间距 10dp + 面板内边距 20dp = 104dp，
-     * 再留 96dp 给文本列——低于此值右侧按钮列会被挤出屏幕，文本列也无法正常换行展示。
+     * 最小宽度（dp）：状态文字保底 48dp + 间距 6dp + 按钮行 226dp
+     * （40×4 + 区域 54 + 间距 3×4）+ 内边距 20dp = 300dp。
+     * 铁律不变（真机教训 2026-11-29）：宽下限必须为状态文字保留可视宽度；
+     * 同时按钮行在任何合法宽度下完整放下、绝不换行——两者由同一常量保证。
      */
-    const val MIN_WIDTH_DP = 200f
+    const val MIN_WIDTH_DP = 300f
 
     /**
-     * 最小高度（dp）：按钮列 4 个按钮（34dp + 4dp 间距 = 148dp）+ 抓手留白 32dp + 面板内边距 20dp。
-     * 低于此值按钮列会被截断，控制功能不可用。
+     * 最小高度（dp）：上内边距 10 + 顶部行 30 + 统计区（4 + 3 行 ≈ 49）
+     * + 提示区最小占位（6 + 20）+ 下内边距 10 ≈ 125，取整 150——
+     * 且保证右下角抓手（32dp）顶边（150−32=118）低于顶部行底边（40），永不相交。
      */
-    const val MIN_HEIGHT_DP = 190f
+    const val MIN_HEIGHT_DP = 150f
 
     /** 面板与屏幕边缘的最小间距（dp） */
     const val SCREEN_MARGIN_DP = 8f
@@ -37,10 +44,9 @@ object PanelResize {
     /**
      * 拖拽右下角手柄后的新矩形。
      *
-     * - 尺寸随手指位移 1:1 变化（宽高同步实时调整）；
-     * - 尺寸不小于 [minWidth]/[minHeight]，不超过 [maxWidth]/[maxHeight]；
-     * - 左上角锚定（拖右下角＝右下角跟手变大），触到屏幕边缘时整体回移，
-     *   保证面板完整可见（手柄不会被挤出屏幕）。
+     - 尺寸随手指位移 1:1 变化（宽高同步实时调整）；
+     - 单档下限 [minWidth]×[minHeight]：任何维度拖到下限即「停住」，只停不跳；
+     - 不超过 [maxWidth]/[maxHeight]，触到屏幕边缘时整体回移，保证面板完整可见。
      */
     fun resize(
         startX: Int,
@@ -62,6 +68,28 @@ object PanelResize {
         val x = startX.coerceIn(0, (screenWidth - margin - w).coerceAtLeast(0))
         val y = startY.coerceIn(0, (screenHeight - margin - h).coerceAtLeast(0))
         return Rect(x, y, w, h)
+    }
+
+    /**
+     * 悬浮窗默认尺寸规范（2026-11-30 需求，2026-12-02 顶部行改版沿用）：
+     * · **贴顶**：y = 0，Y 轴起点无任何间隙（overlay 层级高于状态栏，不会被遮）；
+     * · **横向最大可用**：宽 = 屏宽 − 2×边距，x = 边距；
+     * · **纵向固定**：高 = [fixedHeightPx]（当前规范 425px）——不再由内容测量决定，
+     *   修复「内容短时面板异常缩小」问题。
+     * 高度下限钳到最小内容高（保证任何密度下顶部行+统计区不被裁），
+     * 上限钳到屏内（y=0 起最多到屏底边距）。
+     */
+    fun defaultSize(
+        screenWidth: Int,
+        screenHeight: Int,
+        fixedHeightPx: Int,
+        margin: Int,
+        minHeightPx: Int
+    ): Rect {
+        val w = (screenWidth - margin * 2).coerceAtLeast(1)
+        val maxH = (screenHeight - margin).coerceAtLeast(1)
+        val h = fixedHeightPx.coerceAtLeast(minHeightPx).coerceAtMost(maxH)
+        return Rect(margin, 0, w, h)
     }
 
     /**
