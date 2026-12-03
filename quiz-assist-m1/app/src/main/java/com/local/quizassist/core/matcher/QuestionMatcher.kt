@@ -25,6 +25,12 @@ class QuestionMatcher(
     /** 前两名分差小于该值 → 判歧义 */
     private val ambiguityMargin: Double = 0.05,
     /**
+     * 优化项2（题干匹配 v3.0）：锚定通道允许跳过的 OCR 首部噪声字符数。
+     * 4→6：真机 L4 头部击穿——标签/图标残留清洗后仍可能剩 5~6 个无关字符；
+     * 配合 TextNormalizer 的 UI 标签剥离，6 已覆盖实测形态，再宽会放大误锚定风险。
+     */
+    private val anchorWindow: Int = 6,
+    /**
      * 参与「截断容错」匹配的最短题干长度（归一化后，取两者的较短者）。
      * 真机实测 OCR 会把尾部噪声一起读进来（如「…指标[1。(VPN」），
      * 导致 OCR 题干比题库题干**更长**——所以这里必须双向可比，不能要求题库更长。
@@ -70,7 +76,7 @@ class QuestionMatcher(
                 // 真机 q19 根因（2026-11-29）：宽松 LCS 允许公共部分出现在任意位置，
                 // 当 OCR 题干比候选题**长**时，「候选内容被套在题干中间」也会算出高覆盖率
                 // → 误命中共享法规长名的另一道题（id=108 答案「2026.9.30」）。
-                val anchoredLcs = Similarity.anchoredLcsLength(normalized, s)
+                val anchoredLcs = Similarity.anchoredLcsLength(normalized, s, anchorWindow)
                 val anchoredCoverage = anchoredLcs.toDouble() / shorter
                 if (anchoredCoverage >= truncatedCoverage) anchored += Candidate(q, anchoredCoverage)
             }
