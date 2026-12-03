@@ -58,6 +58,9 @@ class QuestionMatcher(
     private val exactIndex: Map<String, List<Question>> =
         indexed.groupBy(keySelector = { it.first }, valueTransform = { it.second })
 
+    /** 全库题目（优化项3：零命中时的选项反查救援需要遍历全库，不受候选打分门槛限制） */
+    val allQuestions: List<Question> = indexed.map { it.second }
+
     /** 对给定题干打分，返回三个通道的候选（均按分数降序） */
     private fun score(normalized: String, pool: List<Pair<String, Question>> = indexed): Scores {
         val containing = mutableListOf<Candidate>()

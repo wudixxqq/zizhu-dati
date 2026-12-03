@@ -25,8 +25,15 @@ class MatchDecider(private val matcher: QuestionMatcher) {
         if (snapshot.stem.isBlank() || snapshot.options.isEmpty()) return FlowDecision.NoQuestion
 
         // P2：按屏幕题型优先过滤候选（判断题屏不再命中共享法规名称的单选题），带安全回退
-        val match = matcher.match(snapshot.stem, snapshot.type)
-            ?: return FlowDecision.Skip
+        var match = matcher.match(snapshot.stem, snapshot.type)
+        if (match == null) {
+            // 优化项3（题干匹配 v3.0）：零命中选项反查救援——题干三通道全灭（严重错字/
+            // 首部噪声击穿锚定窗口）时，屏幕选项仍可能唯一反查出题目。
+            // 高门槛：全库有且仅有一道题的答案文字完整无歧义命中屏幕选项，
+            // 且题干与屏幕有基础字符交集（≥0.45，排除纯巧合）；否则维持 Skip。
+            val rescued = rescueByFullBankOptions(snapshot) ?: return FlowDecision.Skip
+            match = com.local.quizassist.core.model.MatchResult(rescued.question, rescued.sim, byExact = false)
+        }
 
         // 命中多道难以区分的题目
         var question = if (match.ambiguous) {
@@ -247,6 +254,50 @@ class MatchDecider(private val matcher: QuestionMatcher) {
             letters = screenMatch.optionIndices
                 .mapNotNull { snapshot.options.getOrNull(it)?.label }.joinToString("")
         )
+    }
+
+    /** 零命中反查结果：候选题 + 它与屏幕题干的字符相似度 */
+    private data class FullBankRescue(val question: Question, val sim: Double)
+
+    /**
+     * 优化项3（题干匹配 v3.0）：零命中时的选项反查救援。
+     *
+     * 与 [rescueByScreenOptions] 的区别：后者是「题干已命中某题、但该题答案不在屏幕上」
+     * 的候选池内再找；本函数处理题干三通道全灭（`match` 返回 null）的极端脏帧——
+     * 遍历**全库**，筛「全部答案文字完整无歧义命中当前屏幕选项」的题，
+     * 仅当全库唯一解且题干仍有基础字符交集（相似度 ≥[FlowPolicy.ZERO_HIT_STEM_SIM]）才采纳。
+     *
+     * 保守边界（宁可 Skip 不可错点）：
+     * - 多个解 → 放弃（无法确定具体是哪道）；
+     * - 无解 → 放弃；
+     * - 题干相似度 <0.45（纯选项巧合，屏幕根本没这道题）→ 放弃。
+     */
+    private fun rescueByFullBankOptions(snapshot: ScreenSnapshot): FullBankRescue? {
+        if (snapshot.optionTexts.isEmpty()) return null
+        val screenNorm = TextNormalizer.normalize(snapshot.stem)
+        if (screenNorm.isEmpty()) return null
+        val solutions = matcher.allQuestions.mapNotNull { q ->
+            val m = ScreenOptionMatcher.match(
+                type = q.type,
+                answerTexts = q.answerTexts,
+                screenOptions = snapshot.optionTexts
+            )
+            if (!m.isComplete || m.conflict || m.optionIndices.isEmpty()) return@mapNotNull null
+            val sim = com.local.quizassist.core.Similarity.lcsRatio(screenNorm, TextNormalizer.normalize(q.stem))
+            if (sim < FlowPolicy.ZERO_HIT_STEM_SIM) return@mapNotNull null
+            FullBankRescue(q, sim)
+        }
+        // 多个解或无解 → 不救援（保守 Skip）
+        if (solutions.size != 1) return null
+        val r = solutions.first()
+        RunLog.i(
+            "零命中反查救援：题干三通道全灭，但全库唯一「${r.question.stem.take(20)}」" +
+                "答案完整命中屏幕选项（题干相似度 ${
+                    String.format(java.util.Locale.US, "%.2f", r.sim)
+                }）"
+        )
+        DefenseCounters.rescueZeroHit.incrementAndGet()
+        return r
     }
 
     /** 救援结果：候选题 + 它与屏幕选项的匹配结果 */
