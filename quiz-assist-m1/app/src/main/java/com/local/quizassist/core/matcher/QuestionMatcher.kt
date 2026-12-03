@@ -37,7 +37,7 @@ class QuestionMatcher(
      */
     private val minTruncatedLength: Int = 6
 ) {
-    private class Candidate(val question: Question, val score: Double)
+    private class Candidate(val question: Question, val score: Double, val norm: String)
 
     private data class Scores(
         val full: List<Candidate>,          // 完整相似度（降序）
@@ -70,7 +70,7 @@ class QuestionMatcher(
             val shorter = minOf(normalized.length, s.length)
             if (shorter >= minTruncatedLength) {
                 val coverage = lcs.toDouble() / shorter
-                if (coverage >= truncatedCoverage) containing += Candidate(q, coverage)
+                if (coverage >= truncatedCoverage) containing += Candidate(q, coverage, s)
 
                 // 锚定覆盖率：公共部分必须落在 OCR 题干的**开头**（容忍前几个字符的 OCR 噪声）。
                 // 真机 q19 根因（2026-11-29）：宽松 LCS 允许公共部分出现在任意位置，
@@ -78,9 +78,9 @@ class QuestionMatcher(
                 // → 误命中共享法规长名的另一道题（id=108 答案「2026.9.30」）。
                 val anchoredLcs = Similarity.anchoredLcsLength(normalized, s, anchorWindow)
                 val anchoredCoverage = anchoredLcs.toDouble() / shorter
-                if (anchoredCoverage >= truncatedCoverage) anchored += Candidate(q, anchoredCoverage)
+                if (anchoredCoverage >= truncatedCoverage) anchored += Candidate(q, anchoredCoverage, s)
             }
-            Candidate(q, full)
+            Candidate(q, full, s)
         }.sortedByDescending { it.score }
 
         return Scores(
@@ -124,9 +124,22 @@ class QuestionMatcher(
         // 二级：完整相似度
         scores.full.firstOrNull()?.let { top ->
             if (top.score >= threshold) {
-                val second = scores.full.getOrNull(1)?.score ?: -1.0
-                val closeRace = second >= threshold && (top.score - second) < ambiguityMargin
-                return MatchResult(top.question, top.score, byExact = false, ambiguous = closeRace || multiContaining)
+                val second = scores.full.getOrNull(1)
+                val secondScore = second?.score ?: -1.0
+                var closeRace = secondScore >= threshold && (top.score - secondScore) < ambiguityMargin
+                var ambiguous = closeRace || multiContaining
+                // 优化项5（题干匹配 v3.0）：closeRace/同包含僵局时用「数字串+否定词」关键信号裁决。
+                // 只在**完整相似度通道**生效——能进本通道说明屏幕题干基本完整（截断帧的完整
+                // 相似度到不了 0.85），屏幕上的数字/否定词即全集信号，判等可靠；
+                // 截断通道屏幕可能缺尾部数字，信号不可比，维持保守判定。
+                if (ambiguous && keySignalUniqueAgrees(n, top, scores.full.filter { it.score >= threshold })) {
+                    com.local.quizassist.engine.RunLog.i(
+                        "关键信号消歧：正题数字/否定词与屏幕唯一一致（次优冲突），判非歧义按它作答"
+                    )
+                    com.local.quizassist.engine.DefenseCounters.disambigKeySignal.incrementAndGet()
+                    ambiguous = false
+                }
+                return MatchResult(top.question, top.score, byExact = false, ambiguous = ambiguous)
             }
         }
 
@@ -135,14 +148,37 @@ class QuestionMatcher(
         // 宽松覆盖率会把「被套在题干中间的共享法规长名」误判成截断容错，答出别的题。
         if (scores.anchored.isNotEmpty()) {
             val top = scores.anchored[0]
-            val second = scores.anchored.getOrNull(1)?.score ?: -1.0
-            val closeRace = (top.score - second) < ambiguityMargin
+            val secondScore = scores.anchored.getOrNull(1)?.score ?: -1.0
+            val closeRace = (top.score - secondScore) < ambiguityMargin
             return MatchResult(
                 top.question, top.score, byExact = false,
                 ambiguous = closeRace || multiContaining, truncated = true
             )
         }
         return null
+    }
+
+    /**
+     * 优化项5：题干关键信号 = 数字串序列 + 否定词计数（不/未/无/非/禁）。
+     * 「10-12次 vs 10-13次」「应当 vs 不得」这类题全句 LCS 都 ≥0.85 且分差 <0.05，
+     * 但数字与否定词是**离散可判等**的硬特征，足以区分。
+     */
+    private fun keySignals(s: String): Pair<List<String>, Int> {
+        val digits = Regex("\\d+").findAll(s).map { it.value }.toList()
+        var neg = 0
+        for (ch in s) if (ch in "不未无非禁") neg++
+        return digits to neg
+    }
+
+    /**
+     * 仅当达标候选中**有且仅有一题**的关键信号与屏幕完全一致、且该题正是第一名才裁决；
+     * 都一致、都不一致、或一致者不是第一名 → 不干预（保守交消歧三通道/Pause，绝不倒向次优）。
+     */
+    private fun keySignalUniqueAgrees(screenNorm: String, top: Candidate, pool: List<Candidate>): Boolean {
+        if (pool.size < 2) return false
+        val s = keySignals(screenNorm)
+        val agreed = pool.filter { keySignals(it.norm) == s }
+        return agreed.size == 1 && agreed.first() === top
     }
 
     /** 返回最相近的候选题目（用于歧义时把相似题干展示给用户判断）。 */
