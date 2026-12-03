@@ -155,6 +155,12 @@ class QuizFlowController(
         var loopCount = 0
         var lastForeground: String? = null
         var seenResumeToken = resumeToken.get()
+        // ocr_v1.0 项1：顶部动态锚点——首题有效点击后锁定题干顶部 y，
+        // 后续帧屏蔽锚点之上的状态栏/标题栏噪声框（缓冲与放行回退在解析器内）。
+        // 安全阀：start 重建循环即清空；手动识别区域/小窗模式变更 → 清空重学。
+        var learnedStemTopY: Int? = null
+        var lastRegionKey = ""
+        var lastFreeform = false
 
         while (currentCoroutineContext().isActive && isRunning) {
             if (isPaused) {
@@ -168,6 +174,24 @@ class QuizFlowController(
                 lastSnapshot = null
             }
             loopCount++
+
+            // ocr_v1.0 项1 安全阀③：手动识别区域或小窗/分屏模式变更 → 锚点作废重学
+            val regionKey = "${RecognitionRegion.mode}:${RecognitionRegion.rect}"
+            if (regionKey != lastRegionKey) {
+                if (lastRegionKey.isNotEmpty() && learnedStemTopY != null) {
+                    RunLog.i("识别区域变更，顶部锚点作废重学")
+                    learnedStemTopY = null
+                }
+                lastRegionKey = regionKey
+            }
+            val freeform = captureCoordinator?.freeformSuspected == true
+            if (freeform != lastFreeform) {
+                lastFreeform = freeform
+                if (learnedStemTopY != null) {
+                    RunLog.i("窗口模式变更，顶部锚点作废重学")
+                    learnedStemTopY = null
+                }
+            }
 
             // ---- 前台校验：只在小程序页面答题，避免误点自己 App 界面 ----
             val fg = withContext(Dispatchers.Main) { service.foregroundPackage() }
@@ -190,7 +214,7 @@ class QuizFlowController(
             // ---- CAPTURE：采集当前屏幕（节点优先，失败回退 OCR）----
             setState(FlowState.CAPTURING)
             val captured = try {
-                captureCoordinator?.capture()
+                captureCoordinator?.capture(learnedStemTopY)
                     ?: NodeScreenParser.parse(withContext(Dispatchers.Main) { service.collectTextLines() })
                     ?: captureFallback()
             } catch (t: Throwable) {
@@ -209,6 +233,14 @@ class QuizFlowController(
                 continue
             }
             var snapshot: ScreenSnapshot = captured
+            // ocr_v1.0 项1 安全阀②：题干顶部出现在锚点线上方（页面上滑/锚点误学）
+            // → 屏蔽线切到了真题干，锚点作废重学（本帧解析器已放行全框，不丢题）
+            val anchor = learnedStemTopY
+            val sty = snapshot.stemTopY
+            if (anchor != null && sty != null && sty < anchor - 60) {
+                RunLog.i("顶部锚点重置：题干顶部 y=$sty 高于锚点线 $anchor，作废重学")
+                learnedStemTopY = null
+            }
 
             RunLog.i("第 $loopCount 轮：题干=${snapshot.stem.take(28)} | 选项=${snapshot.options.size} | 类型=${snapshot.type}")
             // 诊断升级 P3：报告第 11 节数据源——记录本轮实际采集来源与解析结果
@@ -269,7 +301,7 @@ class QuizFlowController(
                 }
                 delay(FlowPolicy.ANSWER_MISS_RETRY_INTERVAL_MS)
                 if (!isRunning || isPaused) break
-                val fresh = runCatching { captureCoordinator?.capture() }.getOrNull() ?: break
+                val fresh = runCatching { captureCoordinator?.capture(learnedStemTopY) }.getOrNull() ?: break
                 if (fresh.stem != snapshot.stem) break   // 题目变了就不再按旧题重试
                 decision = decider.decide(fresh)
                 val stillTransient = decision is FlowDecision.Pause &&
@@ -297,7 +329,7 @@ class QuizFlowController(
                 )
                 delay(FlowPolicy.SKIP_RETRY_DELAY_MS)
                 if (isRunning && !isPaused) {
-                    val fresh = runCatching { captureCoordinator?.capture() }.getOrNull()
+                    val fresh = runCatching { captureCoordinator?.capture(learnedStemTopY) }.getOrNull()
                     if (fresh != null) {
                         val d2 = decider.decide(fresh)
                         if (d2 !is FlowDecision.Skip) {
@@ -336,6 +368,12 @@ class QuizFlowController(
                         stats.answered++
                         failCounter.recordSuccess()
                         RunLog.i("答案已确认选中（${outcome.detail}），允许翻页")
+                        // ocr_v1.0 项1：首次「有效命中题库且完成点击」的帧才锁锚点
+                        // （防首题半帧定锚——半帧的题干顶部可能偏高）
+                        if (learnedStemTopY == null && snapshot.stemTopY != null) {
+                            learnedStemTopY = snapshot.stemTopY
+                            RunLog.i("顶部锚点已学习：stemTopY=${snapshot.stemTopY}（后续帧屏蔽其上方状态栏/标题栏噪声）")
+                        }
                     } else {
                         stats.ambiguous++
                         failCounter.recordFail()
@@ -687,9 +725,9 @@ class QuizFlowController(
         else FlowPolicy.TurnOutcome.BUTTON_NOT_FOUND
     }
 
-    /** 重新采集当前题目（节点优先，OCR 兜底） */
+    /** 重新采集当前题目（节点优先，OCR 兜底）；选中校验/翻页复核用，不做顶部屏蔽 */
     private suspend fun recapture(service: QuizAccessibilityService): ScreenSnapshot? = try {
-        captureCoordinator?.capture()
+        captureCoordinator?.capture(null)
             ?: NodeScreenParser.parse(withContext(Dispatchers.Main) { service.collectTextLines() })
     } catch (ce: kotlinx.coroutines.CancellationException) {
         // 真取消由上游判定（capture 内超时已转 null），此处透传不误记 E

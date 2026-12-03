@@ -255,7 +255,7 @@ class PaddleOcrEngine(
             line = OcrTextCleaner.fixMislabelledOptions(listOf(line)).first()
             line = OcrTextCleaner.normalizeOptionLabels(listOf(line)).first()
             if (line.isEmpty()) continue
-            out += OcrScreenParser.OcrLine(line, Point(((x0 + x1) / 2), (by0 + by1) / 2), x0)
+            out += OcrScreenParser.OcrLine(line, Point(((x0 + x1) / 2), (by0 + by1) / 2), x0, by1 - by0)
         }
         out
     }
@@ -283,7 +283,10 @@ class PaddleOcrEngine(
                 }
             } else {
                 val leftX = floatArrayOf(box.quad[0], box.quad[2], box.quad[4], box.quad[6]).minOrNull()?.toInt()
-                out += OcrScreenParser.OcrLine(line, Point(box.centerX, box.centerY), leftX)
+                // ocr_v1.0 项2：检测框竖向高度（供中位行高与顶部锚点缓冲）
+                val boxH = (floatArrayOf(box.quad[1], box.quad[3], box.quad[5], box.quad[7]).maxOrNull()
+                    ?: 0f) - (floatArrayOf(box.quad[1], box.quad[3], box.quad[5], box.quad[7]).minOrNull() ?: 0f)
+                out += OcrScreenParser.OcrLine(line, Point(box.centerX, box.centerY), leftX, boxH.toInt())
             }
         }
         return out

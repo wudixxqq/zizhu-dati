@@ -4,6 +4,7 @@ import com.local.quizassist.core.model.QuestionType
 import com.local.quizassist.engine.model.Point
 import com.local.quizassist.engine.model.ScreenOption
 import com.local.quizassist.engine.model.ScreenSnapshot
+import kotlin.math.roundToInt
 
 /**
  * OCR 文本行 → 题目快照（纯 Kotlin，可 JVM 单测）。
@@ -19,8 +20,17 @@ import com.local.quizassist.engine.model.ScreenSnapshot
  */
 object OcrScreenParser {
 
-    /** 一条 OCR 文本行：文字 + 屏幕中心坐标（优化项1：可带检测框左缘 x，供折行左对齐校验） */
-    data class OcrLine(val text: String, val center: Point, val left: Int? = null)
+    /**
+     * 一条 OCR 文本行：文字 + 屏幕中心坐标
+     * （优化项1 v3.0：left=检测框左缘 x，供折行左对齐校验；
+     * ocr_v1.0 项1/项2：height=检测框高度 px，供中位行高与顶部锚点缓冲计算）。
+     */
+    data class OcrLine(
+        val text: String,
+        val center: Point,
+        val left: Int? = null,
+        val height: Int? = null
+    )
 
     private val submitConfirmKeys = listOf(
         "确认提交", "确定提交", "是否提交", "确认交卷", "确定交卷", "提交后不可", "确认要提交"
@@ -195,15 +205,50 @@ object OcrScreenParser {
      */
     private val statNumber = Regex("^\\s*(?:\\d{2,}(?:\\s*[:：]\\s*\\d+)?|\\d+\\s*[:：]\\s*\\d+)\\s*$")
 
-    fun parse(lines: List<OcrLine>): ScreenSnapshot? {
+    /**
+     * ocr_v1.0 项2：本帧有效文字框高度中位数（px）。
+     * 兜底 40 = 现机 1080p 实测行高——所有几何阈值按 medianH=40 逐位复现现值，
+     * 高度未知（节点路径/旧调用方全 null）时行为与改前完全一致。
+     */
+    fun medianBoxHeight(lines: List<OcrLine>): Int {
+        val hs = lines.mapNotNull { it.height }.filter { it in 8..400 }.sorted()
+        if (hs.isEmpty()) return 40
+        return hs[hs.size / 2]
+    }
+
+    /**
+     * ocr_v1.0 项1：带顶部动态锚点的解析入口。
+     * anchorStemTopY = 已学习的题干首行顶部 y（首题有效点击后锁定）。
+     * 屏蔽线 cutoffY = anchor − max(50, 1.2×medianH)——向上留缓冲，
+     * 只丢弃 centerY < cutoffY 的检测框（状态栏/标题栏/倒计时噪声）。
+     * 安全阀（防误杀）：屏蔽后解析不出有效题干 → 放行全框重解析，
+     * 调用方检测到返回的 stemTopY 高于锚点线即重置锚点重新学习。
+     */
+    fun parse(lines: List<OcrLine>, anchorStemTopY: Int? = null): ScreenSnapshot? {
+        val medianH = medianBoxHeight(lines)
+        if (anchorStemTopY != null) {
+            val cutoffY = (anchorStemTopY -
+                maxOf(50, (1.2f * medianH).roundToInt())).coerceAtLeast(0)
+            val kept = lines.filter { it.center.y >= cutoffY }
+            if (kept.size >= 2) {
+                parseInternal(kept, medianH)?.let { if (it.stem.isNotBlank()) return it }
+            }
+            // 截止线以下无有效题干：放行全框（保守——宁可带噪也不丢题）
+        }
+        return parseInternal(lines, medianH)
+    }
+
+    private fun parseInternal(lines: List<OcrLine>, medianH: Int): ScreenSnapshot? {
+        // ocr_v1.0 项2：同行聚类容差相对行高化（0.5×medianH，medianH=40 时即原 20px）
+        val rowTol = maxOf(8, (0.5f * medianH).roundToInt())
         // ML Kit 的元素顺序**不保证自上而下**（实测选项的折行续行会被排到最前面），
         // 而选项/题干的解析依赖阅读顺序 → 统一按 (y, x) 排序后再解析。
         val sorted = lines
             .map { it.copy(text = it.text.trim().replace(Regex("\\s+"), " ")) }
             .filter { it.text.isNotEmpty() }
             .sortedWith(
-                // 行容差 20px：同一行的元素（标签块与其正文 y 常差几像素）必须挨在一起，行内按 x 排
-                compareBy({ it.center.y / 20 }, { it.center.x })
+                // 行容差随分辨率自适应：同一行的元素（标签块与其正文 y 常差几像素）必须挨在一起，行内按 x 排
+                compareBy({ it.center.y / rowTol }, { it.center.x })
             )
         // P0（docs/option-conflict-investigation.md）：拆分「内嵌新选项标签」的 OCR 合并框——
         // 真机 q69：B 选项折行尾「”」与 C 首行被 DB 并框，rec 输出 "]C.快开…"，
@@ -218,7 +263,7 @@ object OcrScreenParser {
                     if (s.isNotEmpty()) {
                         // 纵向并框启发：尾段位于合并框下半部，按行距下移；
                         // 横向并框（同行两选项）时 x 不变仅拆文本，坐标误差可接受
-                        cleaned.add(OcrLine(s, if (i == 0) l.center else Point(l.center.x, l.center.y + 40 * i), if (i == 0) l.left else null))
+                        cleaned.add(OcrLine(s, if (i == 0) l.center else Point(l.center.x, l.center.y + 40 * i), if (i == 0) l.left else null, if (i == 0) l.height else null))
                     }
                 }
             }
@@ -232,9 +277,12 @@ object OcrScreenParser {
         // 「上」「一」简繁同形，锚点与「下一」同样可靠；锚点缺失时不猜，直接不点。
         val anchorY = cleaned.firstOrNull { isPrevButton(it.text) }?.center?.y
             ?: cleaned.firstOrNull { it.text.contains("提交试卷") }?.center?.y
+        // ocr_v1.0 项2：导航行带容差相对行高化（1.5×/1.125×medianH，40 时即原 60/45px）
+        val nextBand = (1.5f * medianH).roundToInt()
+        val navBand = (1.125f * medianH).roundToInt()
         val nextCenter = if (anchorY == null) null else
             cleaned.firstOrNull {
-                matchNextButton(it.text) && kotlin.math.abs(it.center.y - anchorY) <= 60
+                matchNextButton(it.text) && kotlin.math.abs(it.center.y - anchorY) <= nextBand
             }?.center
         val hasNextButton = nextCenter != null
         val isSubmitScreen = cleaned.any { l -> submitConfirmKeys.any { l.text.contains(it) } }
@@ -271,7 +319,7 @@ object OcrScreenParser {
             //    「F」+「题」两个碎片，「F」命中独立字母块规则 → 「题」被登记为第 5 个
             //    幻影选项，坐标正落在蓝色导航按钮上 → 点前选中校验误判 SELECTED → 误报暂停）。
             //    导航行带（锚点 ±45px）内、本身不是导航/框架关键词的行一律按按钮碎片丢弃。
-            if (anchorY != null && kotlin.math.abs(line.center.y - anchorY) <= 45 &&
+            if (anchorY != null && kotlin.math.abs(line.center.y - anchorY) <= navBand &&
                 !isNav(text) && !isChrome(text) && text.length <= 2 &&
                 text.none { it in ".、．:：,，" }
             ) {
@@ -376,7 +424,8 @@ object OcrScreenParser {
                 && !isNav(text) && !isChrome(text) && text !in typeLabels.keys
             ) {
                 val dy = line.center.y - prevY
-                if (dy in 40..160) {
+                // ocr_v1.0 项2：选项折行间距相对行高化（1.0..4.0×medianH，40 时即原 40..160px）
+                if (dy in medianH..(4 * medianH)) {
                     val prev = options[prevIdx]
                     options[prevIdx] = prev.copy(
                         text = (prev.text + text).trim(),
@@ -411,8 +460,10 @@ object OcrScreenParser {
         }
         val finalOptions = deduped.mapIndexed { i, o -> o.copy(index = i) }
 
-        val stemLine = pickStem(stemCandidates) ?: return null
+        val stemLine = pickStem(stemCandidates, medianH) ?: return null
         val type = inferType(stemLine.text, finalOptions, cleaned.map { it.text })
+        // ocr_v1.0 项1：题干首行顶部 y（框高未知按中位行高推算）——供主循环学习顶部锚点
+        val stemTopY = stemLine.center.y - (stemLine.height ?: medianH) / 2
 
         return ScreenSnapshot(
             stem = stemLine.text,
@@ -420,17 +471,20 @@ object OcrScreenParser {
             options = finalOptions,
             hasNextButton = hasNextButton,
             isSubmitScreen = isSubmitScreen,
-            nextButtonCenter = nextCenter
+            nextButtonCenter = nextCenter,
+            stemTopY = stemTopY
         )
     }
 
     /** 题干选择：题号前缀优先，其次长度（OCR 坐标也用于日志） */
-    private fun pickStem(candidates: List<OcrLine>): OcrLine? {
+    private fun pickStem(candidates: List<OcrLine>, medianH: Int): OcrLine? {
         // OCR 断行合并：占位符断行 + 句中换行（方案B，带行距证据；
-        // 优化项1：携带检测框左缘做左对齐校验 + 任意位数新题号截断）
+        // 优化项1：携带检测框左缘做左对齐校验 + 任意位数新题号截断；
+        // ocr_v1.0 项2：行距窗口按本帧中位行高缩放）
         val merged = StemPostProcessor.mergeWrappedBoxes(
-            candidates.map { StemPostProcessor.WrapLine(it.text, it.center, it.left) }
-        ).map { OcrLine(it.text, it.center, it.left) }
+            candidates.map { StemPostProcessor.WrapLine(it.text, it.center, it.left, it.height) },
+            medianH
+        ).map { OcrLine(it.text, it.center, it.left, it.height) }
         val meaningful = merged.filter { it.text !in typeLabels.keys }
         if (meaningful.isEmpty()) return null
         val numbered = meaningful.filter { stemNumberPrefix.containsMatchIn(it.text) }

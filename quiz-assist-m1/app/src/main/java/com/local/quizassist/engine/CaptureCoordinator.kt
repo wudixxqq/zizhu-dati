@@ -12,6 +12,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.math.roundToInt
 
 /**
  * M3 组合采集器：节点路径优先，失败则回退 OCR。
@@ -57,8 +58,11 @@ class CaptureCoordinator(
     var freeformSuspected: Boolean = false
         private set
 
-    /** 采集当前题目快照；节点路径失败时自动走 OCR */
-    suspend fun capture(): ScreenSnapshot? {
+    /**
+     * 采集当前题目快照；节点路径失败时自动走 OCR。
+     * ocr_v1.0 项1：anchorStemTopY=已学习的题干首行顶部 y（null=未学习，行为同旧）。
+     */
+    suspend fun capture(anchorStemTopY: Int? = null): ScreenSnapshot? {
         // 1) 节点路径
         val lines = withContext(Dispatchers.Main) { service.collectTextLines() }
         val fromNodes = NodeScreenParser.parse(lines)
@@ -133,7 +137,7 @@ class CaptureCoordinator(
                 val dy = if (crop != null) region!!.top else 0
                 val ocrLines = ocr.recognizeLines(srcBmp).let { ls ->
                     if (dx == 0 && dy == 0) ls
-                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }) }
+                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }, it.height) }
                 }
 
                 // MIUI 小窗/分屏检测：此模式下注入点击会错位（实测点 B 选了 A），必须暂停点击。
@@ -165,7 +169,7 @@ class CaptureCoordinator(
                 if (filtered.size < ocrLines.size) {
                     RunLog.i("已剔除悬浮窗区域识别行 ${ocrLines.size - filtered.size} 条")
                 }
-                var snap = OcrScreenParser.parse(filtered)
+                var snap = OcrScreenParser.parse(filtered, anchorStemTopY)
 
                 // P0（docs/stall-loop-investigation.md）：题干正常但选项为 0——
                 // 超短选项（「一」「二」）/灰色低对比选项被主档 DB 漏检 →
@@ -194,10 +198,10 @@ class CaptureCoordinator(
                         val extra = PanelMask.filterOut(
                             ocr.recognizeOptionsRegion(srcBmp, roiTop, roiBottom).let { ls ->
                                 if (dx == 0 && dy == 0) ls
-                                else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }) }
+                                else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }, it.height) }
                             }, PanelMask.activeBounds
                         )
-                        val retry = OcrScreenParser.parse(filtered + extra)
+                        val retry = OcrScreenParser.parse(filtered + extra, anchorStemTopY)
                         // 采纳条件：选项集只增不减（防 ROI 半程渲染帧反而给出更差结果覆盖主档）
                         if (retry != null && retry.options.isNotEmpty() &&
                             retry.options.size >= cur.options.size
@@ -269,14 +273,18 @@ class CaptureCoordinator(
                     if (yBottom3 - yTop3 >= 100) {
                         val scanTop = (yTop3 - dy).coerceIn(0, srcBmp.height - 40)
                         val scanBottom = (yBottom3 - dy).coerceIn(scanTop + 40, srcBmp.height - 1)
-                        // 实验最优几何：含字母标签（x≈140 起）、排除勾选圈、右至内容区
-                        val sx0 = (140 - dx).coerceIn(0, srcBmp.width - 100)
-                        val sx1 = (700 - dx).coerceIn(sx0 + 100, srcBmp.width - 20)
+                        // 实验最优几何：含字母标签、排除勾选圈、右至内容区。
+                        // ocr_v1.0 项2：横区比例化——140/700 为 1080p 实测值，按屏宽等比
+                        // （roundToInt 在 1080p 逐位复现 140/700），任意分辨率自适应。
+                        val projL = (bitmap.width * 140f / 1080f).roundToInt()
+                        val projR = (bitmap.width * 700f / 1080f).roundToInt()
+                        val sx0 = (projL - dx).coerceIn(0, srcBmp.width - 100)
+                        val sx1 = (projR - dx).coerceIn(sx0 + 100, srcBmp.width - 20)
                         val proj = PanelMask.filterOut(
                             runCatching { ocr.recognizeTextRowBands(srcBmp, sx0, scanTop, sx1, scanBottom) }
                                 .getOrDefault(emptyList()).let { ls ->
                                     if (dx == 0 && dy == 0) ls
-                                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }) }
+                                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }, it.height) }
                                 }, PanelMask.activeBounds
                         )
                         if (proj.isNotEmpty()) {
@@ -291,7 +299,7 @@ class CaptureCoordinator(
                                 bodyOf(l).isNotEmpty() && bodyOf(l).length >= bodyOf(p).length
                             }
                             val added = proj.filter { p -> kept.none { kotlin.math.abs(it.center.y - p.center.y) <= 30 } }
-                            val retry = OcrScreenParser.parse(kept + added)
+                            val retry = OcrScreenParser.parse(kept + added, anchorStemTopY)
                             val goodBefore = cur3.options.count { com.local.quizassist.core.TextNormalizer.normalizeOption(it.text).isNotEmpty() }
                             val goodAfter = retry?.options?.count { com.local.quizassist.core.TextNormalizer.normalizeOption(it.text).isNotEmpty() } ?: 0
                             if (retry != null && goodAfter > goodBefore) {
@@ -315,11 +323,11 @@ class CaptureCoordinator(
                     val extra = PanelMask.filterOut(
                         ocr.recognizeOptionsRegion(srcBmp, bandTop, srcBmp.height).let { ls ->
                             if (dx == 0 && dy == 0) ls
-                            else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }) }
+                            else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }, it.height) }
                         }, PanelMask.activeBounds
                     )
                     if (extra.isNotEmpty()) {
-                        val retry = OcrScreenParser.parse(filtered + extra)
+                        val retry = OcrScreenParser.parse(filtered + extra, anchorStemTopY)
                         if (retry != null && retry.nextButtonCenter != null &&
                             retry.options.size >= cur4.options.size
                         ) {

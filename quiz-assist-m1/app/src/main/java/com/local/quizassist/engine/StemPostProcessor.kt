@@ -1,5 +1,7 @@
 package com.local.quizassist.engine
 
+import kotlin.math.roundToInt
+
 /**
  * 题干文本后处理（纯 Kotlin，可 JVM 单测）。
  *
@@ -80,11 +82,12 @@ object StemPostProcessor {
         mergeWrappedBoxes(lines.map { WrapLine(it.first, it.second, null) })
             .map { it.text to it.center }
 
-    /** 带左边界证据的折行输入（优化项1）：left 为 OCR 检测框左缘 x，未知传 null */
+    /** 带左缘/框高证据的折行输入（ocr_v1.0：height 供题干顶部推算，未知传 null） */
     data class WrapLine(
         val text: String,
         val center: com.local.quizassist.engine.model.Point,
-        val left: Int? = null
+        val left: Int? = null,
+        val height: Int? = null
     )
 
     /**
@@ -92,8 +95,11 @@ object StemPostProcessor {
      * 同段换行的各行左缘对齐（同一页边距），居中/右对齐元素（统计卡、按钮）
      * 左缘明显偏移 → 拒绝并入，从源头减少跨元素误并触发的并框 Pause。
      * 左缘未知（节点路径/旧调用方）时跳过该校验，行为与 [mergeWrapped] 一致。
+     *
+     * ocr_v1.0 项2：行距窗口相对行高化（0.5..4.0×medianH）——medianH=40（现机 1080p）
+     * 时即原 20..160px 逐位复现，720p/2K 屏自动缩放。
      */
-    fun mergeWrappedBoxes(lines: List<WrapLine>): List<WrapLine> {
+    fun mergeWrappedBoxes(lines: List<WrapLine>, medianH: Int = 40): List<WrapLine> {
         val out = mutableListOf<WrapLine>()
         // 上一「源行」的 y / 左缘（不是段落首行）——链式合并时隔差与对齐必须逐行相邻计算
         var lastY: Int? = null
@@ -106,22 +112,22 @@ object StemPostProcessor {
                 val anchorY = lastY ?: prev.center.y
                 // 原占位符/冒号/闭括号规则（无几何要求，保持既有行为）
                 if (isContinuation(prev.text, line)) {
-                    out[out.lastIndex] = WrapLine(prev.text + line, prev.center, prev.left)
+                    out[out.lastIndex] = WrapLine(prev.text + line, prev.center, prev.left, prev.height)
                     lastY = l.center.y
                     lastLeft = l.left
                     continue
                 }
                 // 句中换行 + 行距证据 + 左对齐误差校验（优化项1）
-                if (isMidSentenceWrap(prev.text, line, anchorY, l.center.y) &&
+                if (isMidSentenceWrap(prev.text, line, anchorY, l.center.y, medianH) &&
                     leftAligned(lastLeft, l.left)
                 ) {
-                    out[out.lastIndex] = WrapLine(prev.text + line, prev.center, prev.left)
+                    out[out.lastIndex] = WrapLine(prev.text + line, prev.center, prev.left, prev.height)
                     lastY = l.center.y
                     lastLeft = l.left
                     continue
                 }
             }
-            out += WrapLine(line, l.center, l.left)
+            out += WrapLine(line, l.center, l.left, l.height)
             lastY = l.center.y
             lastLeft = l.left
         }
@@ -136,7 +142,7 @@ object StemPostProcessor {
         prevLeft == null || left == null || kotlin.math.abs(prevLeft - left) <= LEFT_ALIGN_TOLERANCE_PX
 
     /** 句中换行判定（保守：任一条件不满足即不合并，宁可留给截断容错通道） */
-    fun isMidSentenceWrap(prev: String, line: String, prevY: Int, y: Int): Boolean {
+    fun isMidSentenceWrap(prev: String, line: String, prevY: Int, y: Int, medianH: Int = 40): Boolean {
         if (prev.isEmpty() || line.isEmpty()) return false
         // 前行以句末标点结尾 → 句子已说完
         if (sentenceEnd.containsMatchIn(prev.trimEnd())) return false
@@ -153,8 +159,9 @@ object StemPostProcessor {
         // 面板统计行格式（「总题 4｜已答 3｜…」）：｜/| 分隔符只出现在悬浮窗统计，题干正文没有——
         // 面板未被遮罩剔除时防止链式并入（PanelMaskTest 回归）
         if (line.contains("｜") || line.contains("|")) return false
-        // 几何：紧贴前行下方（与选项续行合并规则 4.5 同一行距证据体系）
+        // 几何：紧贴前行下方（与选项续行合并规则 4.5 同一行距证据体系；
+        // ocr_v1.0 项2：0.5..4.0×medianH，medianH=40 时即原 20..160px）
         val gap = y - prevY
-        return gap in 20..160
+        return gap in (0.5f * medianH).roundToInt()..(4 * medianH)
     }
 }
