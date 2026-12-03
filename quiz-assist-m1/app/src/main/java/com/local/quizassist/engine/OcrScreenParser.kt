@@ -172,6 +172,16 @@ object OcrScreenParser {
     /** 同上形态的独立字母块（正文缺失）：「7A.」独占一行 */
     private val optionDigitPrefixOnly = Regex("^\\s*\\d([A-Fa-f])\\s*[.、．:：,，]\\s*$")
     /**
+     * 优化项6（题干匹配 v3.0）：括号包裹的选项标签 `（A）文字` / `(B) 文字` / `[C]文字`。
+     * 部分平台/OCR 以括号形态输出标签——不剥离会让字母混进选项正文，
+     * 归一化后「a小于1秒」与题库答案「小于1秒」包含关系仍成立，但「（A）对」→「a对」
+     * 会让判断题同义词精确档失效，且污染并框/窃取防御的原文比较。
+     */
+    private val optionBracketLabel =
+        Regex("^\\s*[（(\\[]\\s*([A-Fa-f])\\s*[)）\\]]\\s*[.、．:：,，]?\\s*(\\S.*)$")
+    /** 括号标签独占一行（正文在下一行）：「（B）」 */
+    private val optionBracketPrefixOnly = Regex("^\\s*[（(\\[]\\s*([A-Fa-f])\\s*[)）\\]]\\s*$")
+    /**
      * 题干题号前缀：1. / 1、/ 12．
      * 注意：不能包含「数字+冒号」形式，否则状态栏时间「21:03」会被误判为题号，
      * 导致选错题干（实测踩坑）。
@@ -268,14 +278,21 @@ object OcrScreenParser {
                 continue
             }
 
-            // 1) 独立字母块（含数字粘连形态「7A.」——真机 q46 复选框误读成数字）
+            // 1) 独立字母块（含数字粘连形态「7A.」——真机 q46 复选框误读成数字；
+            //    优化项6 追加括号形态「（B）」）
             val prefixOnly = optionPrefixOnly.matchEntire(text)
             val digitPrefix = if (prefixOnly == null) optionDigitPrefixOnly.matchEntire(text) else null
-            if ((prefixOnly != null || digitPrefix != null) && !isNav(text)) {
+            val bracketPrefix =
+                if (prefixOnly == null && digitPrefix == null) optionBracketPrefixOnly.matchEntire(text) else null
+            if ((prefixOnly != null || digitPrefix != null || bracketPrefix != null) && !isNav(text)) {
                 // 上一个字母块没等到正文（正文被 OCR 整段漏掉）→ 保留空正文槽位，
                 // 供决策器做「集合补全」推断；直接丢掉会让屏幕选项与题库答案对不上
                 materializePending()
-                pendingLabel = (prefixOnly?.groupValues?.get(1) ?: digitPrefix!!.groupValues[1]).uppercase()
+                pendingLabel = (
+                    prefixOnly?.groupValues?.get(1)
+                        ?: digitPrefix?.groupValues?.get(1)
+                        ?: bracketPrefix!!.groupValues[1]
+                    ).uppercase()
                 pendingCenter = line.center
                 continue
             }
@@ -431,6 +448,8 @@ object OcrScreenParser {
     }
 
     private fun parseOption(text: String): Pair<String?, String>? {
+        // 优化项6：括号标签形态（（A）/ (B) / [C]）优先剥离，防止字母混进选项正文
+        optionBracketLabel.find(text)?.let { return it.groupValues[1].uppercase() to it.groupValues[2].trim() }
         // 误识标签优先（0A. / OB. / OC.）——否则整行会被当成噪声丢弃
         optionBadLabel.find(text)?.let { return it.groupValues[1].uppercase() to it.groupValues[2].trim() }
         // 数字粘连标签（7A. / 2B.，分隔符必须有）——真机 q46 复选框误读成「7」
