@@ -670,7 +670,21 @@ class QuizFlowController(
                 }
             }
             if (ocrCenter == null) {
-                RunLog.w("${FlowPolicy.NAV_WAIT_TIMEOUT_MS}ms 内未获得稳定「下一题」坐标（ROI 兜底也已尝试）")
+                // N76 22:13 实锤的时序死锁：单帧全屏 OCR 实测 ≈1.1s，1500ms 窗口内最多
+                // 采到 1 帧——「相邻两帧一致」永远不可达，即便重采帧坐标完全正确
+                // （现场帧离线复现 parse 输出 (845,1240)）也被判 BUTTON_NOT_FOUND 连续暂停。
+                // 兜底：窗口到期时只要末帧有坐标就直接采纳。安全性：循环内已做
+                // pageTurned 校验（题干一致才走到这里，排除转场中间帧），且点歪仍有
+                // 轮询观察+重试兜底，不会错点。
+                if (last != null) {
+                    ocrCenter = last
+                    RunLog.i(
+                        "翻页兜底：窗口内仅一帧拿到坐标（OCR 单帧≈1.1s < 两帧稳定窗口），" +
+                            "题干未变直接采纳 (${last.x},${last.y})"
+                    )
+                } else {
+                    RunLog.w("${FlowPolicy.NAV_WAIT_TIMEOUT_MS}ms 内未获得稳定「下一题」坐标（ROI 兜底也已尝试）")
+                }
             }
         }
 
