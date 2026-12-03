@@ -255,7 +255,7 @@ class PaddleOcrEngine(
             line = OcrTextCleaner.fixMislabelledOptions(listOf(line)).first()
             line = OcrTextCleaner.normalizeOptionLabels(listOf(line)).first()
             if (line.isEmpty()) continue
-            out += OcrScreenParser.OcrLine(line, Point(((x0 + x1) / 2), (by0 + by1) / 2))
+            out += OcrScreenParser.OcrLine(line, Point(((x0 + x1) / 2), (by0 + by1) / 2), x0)
         }
         out
     }
@@ -282,7 +282,8 @@ class PaddleOcrEngine(
                     )
                 }
             } else {
-                out += OcrScreenParser.OcrLine(line, Point(box.centerX, box.centerY))
+                val leftX = floatArrayOf(box.quad[0], box.quad[2], box.quad[4], box.quad[6]).minOrNull()?.toInt()
+                out += OcrScreenParser.OcrLine(line, Point(box.centerX, box.centerY), leftX)
             }
         }
         return out

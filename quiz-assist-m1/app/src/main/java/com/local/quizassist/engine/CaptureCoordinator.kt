@@ -131,7 +131,7 @@ class CaptureCoordinator(
                 val dy = if (crop != null) region!!.top else 0
                 val ocrLines = ocr.recognizeLines(srcBmp).let { ls ->
                     if (dx == 0 && dy == 0) ls
-                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }) }
                 }
 
                 // MIUI 小窗/分屏检测：此模式下注入点击会错位（实测点 B 选了 A），必须暂停点击。
@@ -192,7 +192,7 @@ class CaptureCoordinator(
                         val extra = PanelMask.filterOut(
                             ocr.recognizeOptionsRegion(srcBmp, roiTop, roiBottom).let { ls ->
                                 if (dx == 0 && dy == 0) ls
-                                else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                                else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }) }
                             }, PanelMask.activeBounds
                         )
                         val retry = OcrScreenParser.parse(filtered + extra)
@@ -274,7 +274,7 @@ class CaptureCoordinator(
                             runCatching { ocr.recognizeTextRowBands(srcBmp, sx0, scanTop, sx1, scanBottom) }
                                 .getOrDefault(emptyList()).let { ls ->
                                     if (dx == 0 && dy == 0) ls
-                                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                                    else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }) }
                                 }, PanelMask.activeBounds
                         )
                         if (proj.isNotEmpty()) {
@@ -313,7 +313,7 @@ class CaptureCoordinator(
                     val extra = PanelMask.filterOut(
                         ocr.recognizeOptionsRegion(srcBmp, bandTop, srcBmp.height).let { ls ->
                             if (dx == 0 && dy == 0) ls
-                            else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy)) }
+                            else ls.map { OcrScreenParser.OcrLine(it.text, com.local.quizassist.engine.model.Point(it.center.x + dx, it.center.y + dy), it.left?.let { l -> l + dx }) }
                         }, PanelMask.activeBounds
                     )
                     if (extra.isNotEmpty()) {

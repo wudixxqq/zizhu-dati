@@ -19,8 +19,8 @@ import com.local.quizassist.engine.model.ScreenSnapshot
  */
 object OcrScreenParser {
 
-    /** 一条 OCR 文本行：文字 + 屏幕中心坐标 */
-    data class OcrLine(val text: String, val center: Point)
+    /** 一条 OCR 文本行：文字 + 屏幕中心坐标（优化项1：可带检测框左缘 x，供折行左对齐校验） */
+    data class OcrLine(val text: String, val center: Point, val left: Int? = null)
 
     private val submitConfirmKeys = listOf(
         "确认提交", "确定提交", "是否提交", "确认交卷", "确定交卷", "提交后不可", "确认要提交"
@@ -218,7 +218,7 @@ object OcrScreenParser {
                     if (s.isNotEmpty()) {
                         // 纵向并框启发：尾段位于合并框下半部，按行距下移；
                         // 横向并框（同行两选项）时 x 不变仅拆文本，坐标误差可接受
-                        cleaned.add(OcrLine(s, if (i == 0) l.center else Point(l.center.x, l.center.y + 40 * i)))
+                        cleaned.add(OcrLine(s, if (i == 0) l.center else Point(l.center.x, l.center.y + 40 * i), if (i == 0) l.left else null))
                     }
                 }
             }
@@ -426,9 +426,11 @@ object OcrScreenParser {
 
     /** 题干选择：题号前缀优先，其次长度（OCR 坐标也用于日志） */
     private fun pickStem(candidates: List<OcrLine>): OcrLine? {
-        // OCR 断行合并：占位符断行 + 句中换行（方案B，带行距证据）
-        val merged = StemPostProcessor.mergeWrapped(candidates.map { it.text to it.center })
-            .map { (t, p) -> OcrLine(t, p) }
+        // OCR 断行合并：占位符断行 + 句中换行（方案B，带行距证据；
+        // 优化项1：携带检测框左缘做左对齐校验 + 任意位数新题号截断）
+        val merged = StemPostProcessor.mergeWrappedBoxes(
+            candidates.map { StemPostProcessor.WrapLine(it.text, it.center, it.left) }
+        ).map { OcrLine(it.text, it.center, it.left) }
         val meaningful = merged.filter { it.text !in typeLabels.keys }
         if (meaningful.isEmpty()) return null
         val numbered = meaningful.filter { stemNumberPrefix.containsMatchIn(it.text) }
