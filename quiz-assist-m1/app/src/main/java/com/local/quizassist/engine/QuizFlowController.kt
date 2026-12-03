@@ -88,6 +88,8 @@ class QuizFlowController(
         isRunning = true
         isPaused = false
         stats.reset()
+        // 任务启动复位节点路径熔断：恢复「节点优先 + OCR 兜底」初始策略
+        captureCoordinator?.resetNodePathState()
         job = scope.launch(Dispatchers.Default) {
             try {
                 runLoop(service)

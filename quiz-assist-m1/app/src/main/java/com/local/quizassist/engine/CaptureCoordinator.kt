@@ -31,6 +31,9 @@ class CaptureCoordinator(
 
         /** OCR 单次识别超时（毫秒）——防止引擎异常把主循环卡死 */
         const val OcrTimeoutMs = 8000L
+
+        /** 节点路径连续失败多少次后熔断（本次任务全程改用 OCR） */
+        const val NODE_FAIL_LIMIT = 3
     }
 
     interface FatalErrorListener {
@@ -41,6 +44,27 @@ class CaptureCoordinator(
     @Volatile
     var ocrFallbackCount: Int = 0
         private set
+
+    /**
+     * ocr_v1.1 节点路径熔断：连续失败计数（解析不出题目/退化快照各记 1 次，
+     * 成功一次即清零）。达到 [NODE_FAIL_LIMIT] → 本次任务全程禁用节点路径，
+     * 不再做无效的节点树遍历与「仅采集到 0 个文本节点」告警（canvas 渲染的
+     * 小程序节点树恒为空，每轮白付一次遍历成本 + 一条日志噪音）。
+     */
+    @Volatile
+    var nodeFailStreak: Int = 0
+        private set
+
+    /** 节点路径是否已熔断禁用；任务重新启动（[resetNodePathState]）后恢复节点优先 */
+    @Volatile
+    var nodePathDisabled: Boolean = false
+        private set
+
+    /** 任务启动时复位：恢复「节点优先 + OCR 兜底」初始策略 */
+    fun resetNodePathState() {
+        nodeFailStreak = 0
+        nodePathDisabled = false
+    }
 
     /** 最近一次 capture 的采集来源（诊断升级 P3，报告第 11 节「来源」字段） */
     @Volatile
@@ -63,15 +87,23 @@ class CaptureCoordinator(
      * ocr_v1.0 项1：anchorStemTopY=已学习的题干首行顶部 y（null=未学习，行为同旧）。
      */
     suspend fun capture(anchorStemTopY: Int? = null): ScreenSnapshot? {
-        // 1) 节点路径
-        val lines = withContext(Dispatchers.Main) { service.collectTextLines() }
-        val fromNodes = NodeScreenParser.parse(lines)
+        // 1) 节点路径（熔断后跳过：不再遍历空节点树、不再刷「仅采集到 0 个文本节点」）
+        val lines: List<String>
+        val fromNodes: ScreenSnapshot?
+        if (nodePathDisabled) {
+            lines = emptyList()
+            fromNodes = null
+        } else {
+            lines = withContext(Dispatchers.Main) { service.collectTextLines() }
+            fromNodes = NodeScreenParser.parse(lines)
+        }
         // 退化快照判定：解析"成功"但没有选项且不是提交页——多为 WebView 未暴露题目文本、
         // 仅采到页面装饰节点被误当题干（Android 17 新机实测：[更多, 关闭] 空转 32 轮，
         // OCR 兜底被"节点解析成功"挡住从未触发）。此时不能采信，继续走 OCR。
         val nodeDegenerate = fromNodes != null &&
             fromNodes.options.isEmpty() && !fromNodes.isSubmitScreen
         if (fromNodes != null && !nodeDegenerate) {
+            nodeFailStreak = 0
             if (ocrFallbackCount > 0) {
                 RunLog.i("节点路径恢复（此前 OCR 兜底 $ocrFallbackCount 次）")
                 ocrFallbackCount = 0
@@ -80,12 +112,28 @@ class CaptureCoordinator(
             return fromNodes
         }
 
+        // 节点路径失败/退化 → 计入连续失败；达到阈值即熔断（本任务全程 OCR）
+        if (!nodePathDisabled) {
+            nodeFailStreak++
+            if (nodeFailStreak >= NODE_FAIL_LIMIT) {
+                nodePathDisabled = true
+                RunLog.i(
+                    "节点路径连续 $nodeFailStreak 次未解析出题目，本次任务熔断：全程改用 OCR" +
+                        "（重新开始后自动恢复节点优先）"
+                )
+            }
+        }
+
         // 2) OCR 兜底
         // 注意：微信小程序的 WebView 通常**不暴露**无障碍文本节点（实测节点数为 0），
         // 因此 OCR 兜底不是"备选"，而是这类页面的**主路径**。
         RunLog.i(
-            if (nodeDegenerate) "节点快照退化（文本 ${lines.size} 行、选项=0），尝试 OCR"
-            else "节点路径未解析出题目（原始文本 ${lines.size} 行），尝试 OCR"
+            when {
+                nodePathDisabled && lines.isEmpty() && nodeFailStreak >= NODE_FAIL_LIMIT ->
+                    "OCR 识别（节点路径已熔断）"
+                nodeDegenerate -> "节点快照退化（文本 ${lines.size} 行、选项=0），尝试 OCR"
+                else -> "节点路径未解析出题目（原始文本 ${lines.size} 行），尝试 OCR"
+            }
         )
         // ScreenCapture 返回的已是软件位图（内部完成 HARDWARE→ARGB_8888 转换与缓存）
         val bitmap = withContext(Dispatchers.Main) { ScreenCapture.captureByAccessibility() }
