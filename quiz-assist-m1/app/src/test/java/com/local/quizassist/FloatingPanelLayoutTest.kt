@@ -237,6 +237,38 @@ class FloatingPanelLayoutTest {
     }
 
     @Test
+    fun `按钮文字居中且不被裁字`() {
+        val root = inflate()
+        val (minW, minH) = minSizePx()
+        layout(root, minW, minH)
+        for (id in buttonIds) {
+            val b = root.findViewById<android.widget.Button>(id)
+            assertEquals(
+                "按钮 ${context.resources.getResourceEntryName(id)} 文字应水平垂直居中",
+                android.view.Gravity.CENTER, b.gravity and android.view.Gravity.CENTER
+            )
+            assertTrue(
+                "按钮 ${context.resources.getResourceEntryName(id)} 应关闭字体行距（防纵向偏移/截断）",
+                !b.includeFontPadding
+            )
+            // 裁字校验：文字实际宽度必须放得进内容区（autoSize 生效后取缩号后的字号）
+            val avail = b.width - b.paddingLeft - b.paddingRight
+            val textW = b.paint.measureText(b.text.toString())
+            assertTrue(
+                "按钮「${b.text}」文字宽 ${textW.toInt()} 超出内容区 $avail（会被裁字）",
+                textW <= avail + 1f
+            )
+            // 垂直：单行文字高度必须放得进内容区
+            val availH = b.height - b.paddingTop - b.paddingBottom
+            val textH = (b.paint.fontMetrics.bottom - b.paint.fontMetrics.top).toInt()
+            assertTrue(
+                "按钮「${b.text}」行高 $textH 超出内容区 $availH（上下截断）",
+                textH <= availH + 2
+            )
+        }
+    }
+
+    @Test
     fun `窗口放大后内容区填满窗口不留空白`() {
         val root = inflate()
         val content = root.findViewById<View>(R.id.float_content)

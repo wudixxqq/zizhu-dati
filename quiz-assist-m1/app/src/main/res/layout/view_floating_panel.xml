@@ -51,8 +51,13 @@
                 android:textStyle="bold" />
 
             <!-- 按钮行：5 个小按钮单行横排。
-                 尺寸 40×30dp（区域 54dp 宽容纳「区域:关」4 字），textSize 10sp，
-                 minWidth/minHeight=0 + 内边距 2dp + 无 inset——触控热区仍 ≥30dp 高可点。 -->
+                 尺寸 40×30dp（区域 54dp 宽容纳「区域:关」4 字），基准字号 10sp，
+                 minWidth/minHeight=0 + 内边距 2dp + 无 inset——触控热区仍 ≥30dp 高可点。
+                 文字居中与防截断（2026-12-04 修复）：
+                 · gravity=center + includeFontPadding=false + 纵向 padding=0：
+                   消除默认按钮样式的纵向留白/字体行距导致的文字下坠与上下截断；
+                 · autoSize 7~10sp：大字体(fontScale)/宽字形设备上文字自动缩号完整容纳，
+                   不再被固定按钮宽度裁字（API 26+ 生效，24/25 保持原行为）。 -->
             <LinearLayout
                 android:id="@+id/float_buttons"
                 android:layout_width="wrap_content"
@@ -68,10 +73,18 @@
                     android:layout_marginEnd="3dp"
                     android:minWidth="0dp"
                     android:minHeight="0dp"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:includeFontPadding="false"
                     android:paddingLeft="2dp"
                     android:paddingRight="2dp"
+                    android:paddingTop="0dp"
+                    android:paddingBottom="0dp"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
+                    android:autoSizeTextType="uniform"
+                    android:autoSizeMinTextSize="7sp"
+                    android:autoSizeMaxTextSize="10sp"
                     android:text="@string/btn_start"
                     android:textSize="10sp" />
 
@@ -82,10 +95,18 @@
                     android:layout_marginEnd="3dp"
                     android:minWidth="0dp"
                     android:minHeight="0dp"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:includeFontPadding="false"
                     android:paddingLeft="2dp"
                     android:paddingRight="2dp"
+                    android:paddingTop="0dp"
+                    android:paddingBottom="0dp"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
+                    android:autoSizeTextType="uniform"
+                    android:autoSizeMinTextSize="7sp"
+                    android:autoSizeMaxTextSize="10sp"
                     android:text="@string/btn_pause"
                     android:textSize="10sp" />
 
@@ -96,10 +117,18 @@
                     android:layout_marginEnd="3dp"
                     android:minWidth="0dp"
                     android:minHeight="0dp"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:includeFontPadding="false"
                     android:paddingLeft="2dp"
                     android:paddingRight="2dp"
+                    android:paddingTop="0dp"
+                    android:paddingBottom="0dp"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
+                    android:autoSizeTextType="uniform"
+                    android:autoSizeMinTextSize="7sp"
+                    android:autoSizeMaxTextSize="10sp"
                     android:text="@string/btn_stop"
                     android:textSize="10sp" />
 
@@ -111,10 +140,18 @@
                     android:layout_marginEnd="3dp"
                     android:minWidth="0dp"
                     android:minHeight="0dp"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:includeFontPadding="false"
                     android:paddingLeft="2dp"
                     android:paddingRight="2dp"
+                    android:paddingTop="0dp"
+                    android:paddingBottom="0dp"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
+                    android:autoSizeTextType="uniform"
+                    android:autoSizeMinTextSize="7sp"
+                    android:autoSizeMaxTextSize="10sp"
                     android:text="区域:关"
                     android:textSize="10sp" />
 
@@ -125,10 +162,18 @@
                     android:layout_height="30dp"
                     android:minWidth="0dp"
                     android:minHeight="0dp"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:includeFontPadding="false"
                     android:paddingLeft="2dp"
                     android:paddingRight="2dp"
+                    android:paddingTop="0dp"
+                    android:paddingBottom="0dp"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
+                    android:autoSizeTextType="uniform"
+                    android:autoSizeMinTextSize="7sp"
+                    android:autoSizeMaxTextSize="10sp"
                     android:text="@string/btn_close"
                     android:textSize="10sp" />
             </LinearLayout>
