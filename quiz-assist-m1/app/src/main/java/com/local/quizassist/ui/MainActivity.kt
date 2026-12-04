@@ -31,6 +31,9 @@ class MainActivity : AppCompatActivity() {
     companion object {
         /** 自动化测试入口：--ez autostart true 时自动触发「开始练习」 */
         const val EXTRA_AUTOSTART = "autostart"
+
+        /** 悬浮窗「开始」发现无障碍未就绪时拉起主界面弹引导框 */
+        const val EXTRA_A11Y_GUIDE = "show_a11y_guide"
     }
 
     private lateinit var bankStatus: TextView
@@ -89,6 +92,13 @@ class MainActivity : AppCompatActivity() {
         // 无人值守回归专用：唤出面板的同时直接启动主循环（普通用户点按钮不会自动开始）。
         if (intent?.getBooleanExtra(EXTRA_AUTOSTART, false) == true) {
             bankStatus.postDelayed({ startPractice(auto = true) }, 800)
+        }
+        // 悬浮窗「开始」触发的引导请求：无障碍未就绪时弹窗给出解锁路径
+        if (intent?.getBooleanExtra(EXTRA_A11Y_GUIDE, false) == true) {
+            bankStatus.postDelayed({
+                val diag = AccessibilityDiagnosis.diagnose(this)
+                if (!diag.canStart) showA11yGuide(diag)
+            }, 300)
         }
     }
 
@@ -156,14 +166,7 @@ class MainActivity : AppCompatActivity() {
         }
         val diag = AccessibilityDiagnosis.diagnose(this)
         if (!diag.canStart) {
-            AlertDialog.Builder(this)
-                .setTitle(R.string.diagnose_title)
-                .setMessage(AccessibilityDiagnosis.explain(diag))
-                .setPositiveButton(R.string.btn_open_a11y_settings) { _, _ ->
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
-                .setNegativeButton(android.R.string.ok, null)
-                .show()
+            showA11yGuide(diag)
             return
         }
         startForegroundService(
@@ -172,6 +175,34 @@ class MainActivity : AppCompatActivity() {
                 .putExtra(PracticeService.EXTRA_AUTO, auto)
         )
         Toast.makeText(this, R.string.practice_started, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 无障碍未就绪引导弹窗（2026-12-04）：诊断文案 + 两个直达入口——
+     * 「打开无障碍设置」常规开启；「打开应用管理」直达本应用详情页
+     * （侧载受限时在该页右上角 ⋮ →「允许受限制的设置」→ 验证锁屏密码解锁）。
+     */
+    private fun showA11yGuide(diag: AccessibilityDiagnosis.Result) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.diagnose_title)
+            .setMessage(AccessibilityDiagnosis.explain(diag))
+            .setPositiveButton(R.string.btn_open_a11y_settings) { _, _ ->
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            .setNeutralButton(R.string.btn_open_app_settings) { _, _ ->
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }.onFailure {
+                    Toast.makeText(this, R.string.btn_open_app_settings_unavailable, Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton(android.R.string.ok, null)
+            .show()
     }
 
     override fun onResume() {

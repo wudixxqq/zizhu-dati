@@ -173,6 +173,14 @@ class PracticeSession(private val context: Context) {
             lastError = "无障碍服务未开启或未连接"
             panel?.updateStats(lastStats, lastError!!)
             panel?.playAlertTone()
+            // 拉起主界面弹引导框（含侧载受限解锁路径），用户不用自己找设置入口
+            runCatching {
+                context.startActivity(
+                    Intent(context, MainActivity::class.java)
+                        .putExtra(MainActivity.EXTRA_A11Y_GUIDE, true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
             return
         }
         service = a11y

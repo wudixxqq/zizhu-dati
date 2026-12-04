@@ -12,6 +12,8 @@
     <string name="service_restricted">✕ 开关被系统限制（侧载安装被 Android 14 拦截）</string>
     <string name="diagnose_title">无障碍服务未就绪</string>
     <string name="btn_open_a11y_settings">打开无障碍设置</string>
+    <string name="btn_open_app_settings">打开应用管理</string>
+    <string name="btn_open_app_settings_unavailable">无法打开应用管理，请手动进入 设置 → 应用管理</string>
 
     <string name="bank_label">2. 题库</string>
     <string name="bank_empty">○ 尚未导入题库</string>

@@ -106,6 +106,15 @@ object AccessibilityDiagnosis {
         return Result(State.NOT_ENABLED, installer, sideloaded)
     }
 
+    /** 侧载/系统限制解锁路径（2026-12-04 明确化：用户实测可执行的完整步骤） */
+    private const val RESTRICT_GUIDE =
+        "解锁步骤：\n" +
+            "1. 打开 设置 → 应用管理（应用列表）\n" +
+            "2. 找到并点击「晋开题库答题」\n" +
+            "3. 点击右上角「更多」（⋮）按钮\n" +
+            "4. 选择「允许受限制的设置」\n" +
+            "5. 按提示验证锁屏密码，完成后回到 设置 → 无障碍 开启本服务开关"
+
     /** 生成给用户看的诊断说明 */
     fun explain(result: Result): String = when (result.state) {
         State.ACTIVE -> "无障碍服务已开启，可以开始练习。"
@@ -114,11 +123,12 @@ object AccessibilityDiagnosis {
         State.NOT_ENABLED -> {
             if (result.isSideloaded && Build.VERSION.SDK_INT >= 34) {
                 "检测到问题：系统把本应用判定为「侧载安装」（安装来源：${result.installerPackage ?: "未知"}），\n" +
-                    "Android 14 会因此禁用无障碍开关并提示「出于安全考虑，此设置暂时不可用」。"
+                    "Android 14 会因此禁用无障碍开关并提示「出于安全考虑，此设置暂时不可用」。\n\n" + RESTRICT_GUIDE
             } else {
-                "无障碍服务尚未开启，请到 设置 → 无障碍 → 已下载的应用 → 晋开题库答题 中开启。"
+                "无障碍服务尚未开启，请到 设置 → 无障碍 → 已下载的应用 → 晋开题库答题 中开启。\n" +
+                    "若开关呈灰色不可点，按以下步骤解锁：\n" + RESTRICT_GUIDE
             }
         }
-        State.RESTRICTED -> "无障碍开关被系统限制，请参照说明解除侧载限制。"
+        State.RESTRICTED -> "无障碍开关被系统限制（侧载安全策略）。\n\n$RESTRICT_GUIDE"
     }
 }
