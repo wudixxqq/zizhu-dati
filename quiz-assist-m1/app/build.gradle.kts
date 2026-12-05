@@ -20,8 +20,8 @@ android {
         applicationId = "com.local.quizassist"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 301
+        versionName = "3.1"
 
         // ONNX Runtime 原生库只保留 arm64（真机均为 arm64-v8a，控制 APK 体积）
         ndk {
